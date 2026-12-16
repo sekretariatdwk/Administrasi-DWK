@@ -1,0 +1,6 @@
+{
+  "name": "SIMARSIP — Sistem Informasi Manajemen Persuratan dan Arsip Digital",
+  "description": "Sistem Informasi Manajemen Persuratan dan Arsip Digital untuk lembaga pendidikan, organisasi, dan pondok pesantren.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

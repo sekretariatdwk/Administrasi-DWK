@@ -1,0 +1,451 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user account with RBAC role, unit assignment, and PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "jabatan": { "type": "string", "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin_persuratan", "operator", "pimpinan", "viewer"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active", "disabled"]
+        },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "unitName": { "type": "string", "maxLength": 160 },
+        "allowedUnitIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt"]
+    },
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "Non-PII staff directory card for disposition routing and officer selection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jabatan": { "type": "string", "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin_persuratan", "operator", "pimpinan", "viewer"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active", "disabled"]
+        },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "unitName": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "status", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Parent foundation or institution entity.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "type": { "type": "string", "enum": ["yayasan", "lembaga_induk", "pondok_pesantren", "organisasi"] },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 160 },
+        "headName": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "type", "isActive", "createdAt", "updatedAt"]
+    },
+    "OrganizationalUnit": {
+      "title": "OrganizationalUnit",
+      "description": "Hierarchical organizational unit (Biro, Bidang, Divisi, Unit Pendidikan).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "level": { "type": "string", "enum": ["biro", "bidang", "divisi", "unit_pendidikan", "sekretariat", "lainnya"] },
+        "headName": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "code", "name", "level", "isActive", "createdAt", "updatedAt"]
+    },
+    "LetterType": {
+      "title": "LetterType",
+      "description": "Master letter types (Surat Undangan, SK, Edaran, etc.).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "isActive", "createdAt", "updatedAt"]
+    },
+    "ClassificationCode": {
+      "title": "ClassificationCode",
+      "description": "Archive classification code and retention policy defaults.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 400 },
+        "activeYears": { "type": "integer" },
+        "inactiveYears": { "type": "integer" },
+        "finalAction": { "type": "string", "enum": ["permanen", "musnah", "tinjau"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "activeYears", "inactiveYears", "finalAction", "isActive", "createdAt", "updatedAt"]
+    },
+    "NumberingFormat": {
+      "title": "NumberingFormat",
+      "description": "Configurable letter numbering format template.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "pattern": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "orgCode": { "type": "string", "maxLength": 32 },
+        "resetPolicy": { "type": "string", "enum": ["per_tahun", "per_kategori", "berkelanjutan"] },
+        "padDigits": { "type": "integer" },
+        "isDefault": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "pattern", "resetPolicy", "padDigits", "isDefault", "isActive", "updatedAt"]
+    },
+    "NumberingSequence": {
+      "title": "NumberingSequence",
+      "description": "Atomic sequence counter per year/category to avoid numbering collisions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "year": { "type": "integer" },
+        "categoryKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "lastNumber": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "year", "categoryKey", "lastNumber", "updatedAt"]
+    },
+    "NumberingHistory": {
+      "title": "NumberingHistory",
+      "description": "History of issued, reserved, and cancelled letter numbers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "letterNumber": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "sequenceNumber": { "type": "integer" },
+        "year": { "type": "integer" },
+        "categoryKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["terbit", "reservasi", "batal"] },
+        "subject": { "type": "string", "maxLength": 300 },
+        "archiveId": { "type": "string", "maxLength": 128 },
+        "unitId": { "type": "string", "maxLength": 128 },
+        "cancelReason": { "type": "string", "maxLength": 300 },
+        "issuedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "issuedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "letterNumber", "sequenceNumber", "year", "categoryKey", "status", "issuedByUid", "issuedByName", "createdAt", "updatedAt"]
+    },
+    "ArchiveRecord": {
+      "title": "ArchiveRecord",
+      "description": "Central correspondence and digital archive record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "archiveUid": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "direction": { "type": "string", "enum": ["incoming", "outgoing"] },
+        "agendaNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "letterNumber": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "letterDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "receivedOrSentDate": { "type": "string", "maxLength": 32 },
+        "senderName": { "type": "string", "maxLength": 160 },
+        "senderInstitution": { "type": "string", "maxLength": 180 },
+        "recipientName": { "type": "string", "maxLength": 160 },
+        "recipientInstitution": { "type": "string", "maxLength": 180 },
+        "signerName": { "type": "string", "maxLength": 160 },
+        "deliveryMethod": { "type": "string", "maxLength": 80 },
+        "deliveryStatus": { "type": "string", "enum": ["draf", "siap_kirim", "terkirim", "diterima_tujuan", "tidak_berlaku"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "letterTypeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "letterTypeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "classificationCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "classificationName": { "type": "string", "maxLength": 160 },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "unitName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "year": { "type": "integer" },
+        "month": { "type": "integer" },
+        "priority": { "type": "string", "enum": ["biasa", "penting", "segera", "sangat_segera"] },
+        "confidentiality": { "type": "string", "enum": ["biasa", "terbatas", "rahasia", "sangat_rahasia"] },
+        "isRestrictedConfidential": { "type": "boolean" },
+        "followUpStatus": { "type": "string", "enum": ["belum", "proses", "selesai"] },
+        "archiveStatus": { "type": "string", "enum": ["belum_diarsipkan", "diarsipkan"] },
+        "lifecycleStatus": { "type": "string", "enum": ["aktif", "inaktif", "permanen", "peninjauan_retensi", "sampah"] },
+        "retentionUntil": { "type": "string", "maxLength": 32 },
+        "physicalLocation": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "tags": { "type": "array" },
+        "isFavorite": { "type": "boolean" },
+        "isDemoData": { "type": "boolean" },
+        "mainDocumentId": { "type": "string", "maxLength": 128 },
+        "signedDocumentId": { "type": "string", "maxLength": 128 },
+        "draftDocumentId": { "type": "string", "maxLength": 128 },
+        "relatedArchiveIds": { "type": "array" },
+        "searchKeywords": { "type": "string", "maxLength": 1000 },
+        "ocrTextExcerpt": { "type": "string", "maxLength": 3000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "deleteReason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "archiveUid", "direction", "agendaNumber", "letterNumber", "letterDate",
+        "subject", "letterTypeId", "letterTypeName", "classificationCode", "unitId", "unitName",
+        "year", "month", "priority", "confidentiality", "isRestrictedConfidential",
+        "followUpStatus", "archiveStatus", "lifecycleStatus", "isFavorite",
+        "createdByUid", "createdByName", "updatedByUid", "updatedByName", "createdAt", "updatedAt"
+      ]
+    },
+    "ArchiveDocument": {
+      "title": "ArchiveDocument",
+      "description": "Digital document metadata linked to server private vault file and archive record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "archiveId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accessKey": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "originalName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "mimeType": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "sizeBytes": { "type": "integer" },
+        "sha256": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "docRole": { "type": "string", "enum": ["utama", "draf", "resmi_ttd", "pendukung"] },
+        "version": { "type": "integer" },
+        "confidentiality": { "type": "string", "enum": ["biasa", "terbatas", "rahasia", "sangat_rahasia"] },
+        "isRestrictedConfidential": { "type": "boolean" },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uploadedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "archiveId", "fileId", "accessKey", "originalName", "mimeType",
+        "sizeBytes", "sha256", "docRole", "version", "confidentiality",
+        "isRestrictedConfidential", "unitId", "uploadedByUid", "uploadedByName", "createdAt"
+      ]
+    },
+    "DocumentVersion": {
+      "title": "DocumentVersion",
+      "description": "Immutable version history record for replaced archive documents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "archiveId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "version": { "type": "integer" },
+        "fileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accessKey": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "originalName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "mimeType": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "sizeBytes": { "type": "integer" },
+        "sha256": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "changeNote": { "type": "string", "maxLength": 300 },
+        "isRestrictedConfidential": { "type": "boolean" },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "uploadedByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "archiveId", "documentId", "version", "fileId", "accessKey",
+        "originalName", "mimeType", "sizeBytes", "sha256", "isRestrictedConfidential",
+        "unitId", "uploadedByUid", "uploadedByName", "createdAt"
+      ]
+    },
+    "Disposition": {
+      "title": "Disposition",
+      "description": "Incoming letter disposition routing and follow-up tracking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "archiveId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "letterNumber": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "letterSubject": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toUnitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUnitName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "instruction": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "dispositionDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["menunggu", "diterima", "dalam_proses", "selesai"] },
+        "followUpNotes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "archiveId", "letterNumber", "letterSubject", "fromUid", "fromName",
+        "toUid", "toName", "toUnitId", "toUnitName", "instruction", "dispositionDate",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable activity audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entityType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "beforeSummary": { "type": "string", "maxLength": 1000 },
+        "afterSummary": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorName", "actorRole", "action", "entityType", "entityId", "summary", "createdAt"]
+    },
+    "BackupHistory": {
+      "title": "BackupHistory",
+      "description": "Record of manual or pre-restore system backup packages.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["manual", "pre_restore"] },
+        "recordCount": { "type": "integer" },
+        "fileCount": { "type": "integer" },
+        "totalBytes": { "type": "integer" },
+        "checksum": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["berhasil", "gagal"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdByName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "recordCount", "fileCount", "totalBytes", "checksum", "status", "createdByUid", "createdByName", "createdAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global institution identity, print letterhead, and feature toggles.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "institutionName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "institutionShortName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "institutionAddress": { "type": "string", "maxLength": 300 },
+        "institutionPhone": { "type": "string", "maxLength": 60 },
+        "institutionEmail": { "type": "string", "maxLength": 160 },
+        "institutionWebsite": { "type": "string", "maxLength": 160 },
+        "logoUrl": { "type": "string", "maxLength": 400 },
+        "kopHeaderLine1": { "type": "string", "maxLength": 180 },
+        "kopHeaderLine2": { "type": "string", "maxLength": 180 },
+        "kopHeaderLine3": { "type": "string", "maxLength": 240 },
+        "defaultSignatoryName": { "type": "string", "maxLength": 120 },
+        "defaultSignatoryTitle": { "type": "string", "maxLength": 120 },
+        "defaultNumberingPattern": { "type": "string", "maxLength": 160 },
+        "aiEnabled": { "type": "boolean" },
+        "aiAllowConfidential": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "institutionName", "institutionShortName", "aiEnabled", "aiAllowConfidential", "updatedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account documents containing email, phone, role, and access status."
+    },
+    "/user_directory/{userId}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "Non-PII staff directory for disposition recipients and operator attribution."
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Master institutions / foundations."
+    },
+    "/organizational_units/{unitId}": {
+      "schema": { "$ref": "#/entities/OrganizationalUnit" },
+      "description": "Hierarchical organizational units."
+    },
+    "/letter_types/{typeId}": {
+      "schema": { "$ref": "#/entities/LetterType" },
+      "description": "Master letter types."
+    },
+    "/classification_codes/{codeId}": {
+      "schema": { "$ref": "#/entities/ClassificationCode" },
+      "description": "Archive classification codes and retention policy schedules."
+    },
+    "/numbering_formats/{formatId}": {
+      "schema": { "$ref": "#/entities/NumberingFormat" },
+      "description": "Letter numbering templates."
+    },
+    "/numbering_sequences/{seqId}": {
+      "schema": { "$ref": "#/entities/NumberingSequence" },
+      "description": "Atomic sequence counters for automatic letter numbering."
+    },
+    "/numbering_history/{entryId}": {
+      "schema": { "$ref": "#/entities/NumberingHistory" },
+      "description": "Audit log of issued, reserved, and cancelled letter numbers."
+    },
+    "/archives/{archiveId}": {
+      "schema": { "$ref": "#/entities/ArchiveRecord" },
+      "description": "Central correspondence (incoming/outgoing) and digital archive metadata."
+    },
+    "/archive_documents/{docId}": {
+      "schema": { "$ref": "#/entities/ArchiveDocument" },
+      "description": "Digital document metadata and access keys."
+    },
+    "/document_versions/{versionId}": {
+      "schema": { "$ref": "#/entities/DocumentVersion" },
+      "description": "Immutable version history of replaced digital documents."
+    },
+    "/dispositions/{dispId}": {
+      "schema": { "$ref": "#/entities/Disposition" },
+      "description": "Incoming letter dispositions and follow-up status."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit trail of system actions."
+    },
+    "/backup_history/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupHistory" },
+      "description": "Backup and restore validation logs."
+    },
+    "/system_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "Global institution identity and feature settings."
+    }
+  }
+}

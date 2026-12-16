@@ -1,0 +1,575 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import multer from 'multer';
+import JSZip from 'jszip';
+import { createServer as createViteServer } from 'vite';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { GoogleGenAI } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load Firebase projectId from firebase-applet-config.json (token verification only, no IAM needed)
+const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+const firebaseConfig = fs.existsSync(firebaseConfigPath)
+  ? JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'))
+  : {};
+
+const adminApp = getApps().length
+  ? getApp()
+  : initializeApp(firebaseConfig.projectId ? { projectId: firebaseConfig.projectId } : undefined);
+const adminAuth = getAuth(adminApp);
+
+const VAULT_DIR = path.resolve(__dirname, 'storage', 'vault');
+fs.mkdirSync(VAULT_DIR, { recursive: true });
+
+const ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+]);
+
+const ALLOWED_EXTENSIONS = new Set([
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.jpg',
+  '.jpeg',
+  '.png',
+]);
+
+const MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
+
+interface VaultMeta {
+  fileId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  accessKeyHash: string;
+  uploadedByUid: string;
+  createdAt: string;
+}
+
+interface AuthedRequest extends Request {
+  firebaseUser?: DecodedIdToken;
+}
+
+function sha256Hex(input: Buffer | string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+function resolveSafeVaultPath(filename: string): string {
+  const sanitized = path.basename(filename);
+  const resolved = path.resolve(VAULT_DIR, sanitized);
+  if (!resolved.startsWith(VAULT_DIR + path.sep)) {
+    throw new Error('Invalid vault path');
+  }
+  return resolved;
+}
+
+function sanitizeFilename(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._\-\s]/g, '_').slice(0, 180) || 'dokumen';
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'hex');
+  const bufB = Buffer.from(b, 'hex');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+// Simple in-memory rate limiter
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+function rateLimit(maxRequests: number, windowMs: number) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const key = `${req.firebaseUser?.uid || req.ip}:${req.path.split('/')[2] || 'api'}`;
+    const now = Date.now();
+    const bucket = rateBuckets.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (bucket.count >= maxRequests) {
+      return res.status(429).json({
+        error: 'Terlalu banyak permintaan. Silakan tunggu beberapa saat sebelum mencoba lagi.',
+      });
+    }
+    bucket.count += 1;
+    return next();
+  };
+}
+
+async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Autentikasi diperlukan (Bearer token tidak ditemukan).' });
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    return res.status(401).json({ error: 'Token autentikasi kosong.' });
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    if (!decoded.email_verified) {
+      return res.status(403).json({ error: 'Email akun belum terverifikasi.' });
+    }
+    req.firebaseUser = decoded;
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'Sesi login tidak valid atau kedaluwarsa.' });
+  }
+}
+
+function readAllVaultMeta(): VaultMeta[] {
+  const files = fs.readdirSync(VAULT_DIR);
+  const metas: VaultMeta[] = [];
+  for (const f of files) {
+    if (!f.endsWith('.meta.json')) continue;
+    try {
+      const fullPath = resolveSafeVaultPath(f);
+      const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8')) as VaultMeta;
+      metas.push(parsed);
+    } catch {
+      // skip corrupt metadata
+    }
+  }
+  return metas;
+}
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_FILE_BYTES },
+});
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(express.json({ limit: '25mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', service: 'simarsip-server' });
+  });
+
+  // Upload a document into the private vault
+  app.post(
+    '/api/files/upload',
+    requireFirebaseAuth,
+    rateLimit(60, 60_000),
+    upload.single('file'),
+    (req: AuthedRequest, res: Response) => {
+      try {
+        const file = req.file;
+        if (!file) {
+          return res.status(400).json({ error: 'File dokumen tidak ditemukan dalam permintaan.' });
+        }
+        const ext = path.extname(file.originalname || '').toLowerCase();
+        if (!ALLOWED_EXTENSIONS.has(ext)) {
+          return res.status(400).json({
+            error: `Format file (${ext || 'tidak dikenal'}) tidak didukung. Gunakan PDF, DOC, DOCX, XLS, XLSX, JPG, atau PNG.`,
+          });
+        }
+        if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
+          return res.status(400).json({
+            error: `Tipe MIME (${file.mimetype}) tidak diizinkan untuk pengarsipan.`,
+          });
+        }
+        if (file.size <= 0 || file.size > MAX_FILE_BYTES) {
+          return res.status(400).json({ error: 'Ukuran file harus antara 1 byte hingga 20 MB.' });
+        }
+
+        const sha256 = sha256Hex(file.buffer);
+        const existingMetas = readAllVaultMeta();
+        const duplicate = existingMetas.find((m) => m.sha256 === sha256);
+
+        const fileId = `file_${crypto.randomUUID().replace(/-/g, '')}`;
+        const accessKey = crypto.randomBytes(24).toString('hex');
+        const accessKeyHash = sha256Hex(accessKey);
+
+        const binPath = resolveSafeVaultPath(`${fileId}.bin`);
+        const metaPath = resolveSafeVaultPath(`${fileId}.meta.json`);
+
+        const meta: VaultMeta = {
+          fileId,
+          originalName: sanitizeFilename(file.originalname),
+          mimeType: file.mimetype === 'image/jpg' ? 'image/jpeg' : file.mimetype,
+          sizeBytes: file.size,
+          sha256,
+          accessKeyHash,
+          uploadedByUid: req.firebaseUser!.uid,
+          createdAt: new Date().toISOString(),
+        };
+
+        fs.writeFileSync(binPath, file.buffer);
+        fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+
+        return res.status(201).json({
+          fileId,
+          accessKey,
+          sha256,
+          sizeBytes: meta.sizeBytes,
+          mimeType: meta.mimeType,
+          originalName: meta.originalName,
+          duplicateMatch: duplicate
+            ? { fileId: duplicate.fileId, originalName: duplicate.originalName, createdAt: duplicate.createdAt }
+            : null,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal mengunggah dokumen.';
+        return res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // Vault storage summary
+  app.get('/api/files/stats', requireFirebaseAuth, rateLimit(60, 60_000), (_req, res) => {
+    try {
+      const metas = readAllVaultMeta();
+      const totalBytes = metas.reduce((acc, item) => acc + (item.sizeBytes || 0), 0);
+      return res.json({
+        fileCount: metas.length,
+        totalBytes,
+        storageProvider: 'Penyimpanan Objek Privat Server (SIMARSIP Vault)',
+      });
+    } catch {
+      return res.status(500).json({ error: 'Gagal membaca statistik penyimpanan.' });
+    }
+  });
+
+  // Retrieve private file (requires Firebase ID token + document accessKey from Firestore)
+  app.get('/api/files/:fileId', requireFirebaseAuth, rateLimit(120, 60_000), (req, res) => {
+    try {
+      const fileId = req.params.fileId;
+      if (!/^[a-zA-Z0-9_\-]{6,128}$/.test(fileId)) {
+        return res.status(400).json({ error: 'ID file tidak valid.' });
+      }
+      const accessKey = String(req.headers['x-file-access-key'] || '');
+      if (!accessKey) {
+        return res.status(403).json({ error: 'Kunci akses dokumen tidak disertakan.' });
+      }
+
+      const metaPath = resolveSafeVaultPath(`${fileId}.meta.json`);
+      const binPath = resolveSafeVaultPath(`${fileId}.bin`);
+      if (!fs.existsSync(metaPath) || !fs.existsSync(binPath)) {
+        return res.status(404).json({ error: 'Dokumen fisik tidak ditemukan di penyimpanan.' });
+      }
+
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as VaultMeta;
+      const providedHash = sha256Hex(accessKey);
+      if (!safeEqualHex(providedHash, meta.accessKeyHash)) {
+        return res.status(403).json({ error: 'Kunci akses dokumen tidak sesuai.' });
+      }
+
+      const isDownload = req.query.download === '1';
+      res.setHeader('Content-Type', meta.mimeType);
+      res.setHeader(
+        'Content-Disposition',
+        `${isDownload ? 'attachment' : 'inline'}; filename="${sanitizeFilename(meta.originalName)}"`
+      );
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.sendFile(binPath);
+    } catch {
+      return res.status(500).json({ error: 'Gagal mengambil dokumen.' });
+    }
+  });
+
+  // Delete file (rollback orphan cleanup or super admin purge)
+  app.delete('/api/files/:fileId', requireFirebaseAuth, rateLimit(40, 60_000), (req, res) => {
+    try {
+      const fileId = req.params.fileId;
+      if (!/^[a-zA-Z0-9_\-]{6,128}$/.test(fileId)) {
+        return res.status(400).json({ error: 'ID file tidak valid.' });
+      }
+      const accessKey = String(req.headers['x-file-access-key'] || '');
+      const metaPath = resolveSafeVaultPath(`${fileId}.meta.json`);
+      const binPath = resolveSafeVaultPath(`${fileId}.bin`);
+      if (!fs.existsSync(metaPath)) {
+        return res.status(404).json({ error: 'Dokumen tidak ditemukan.' });
+      }
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as VaultMeta;
+      if (!accessKey || !safeEqualHex(sha256Hex(accessKey), meta.accessKeyHash)) {
+        return res.status(403).json({ error: 'Akses penghapusan ditolak.' });
+      }
+      if (fs.existsSync(binPath)) fs.unlinkSync(binPath);
+      if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+      return res.json({ deleted: true, fileId });
+    } catch {
+      return res.status(500).json({ error: 'Gagal menghapus dokumen dari vault.' });
+    }
+  });
+
+  // Export complete ZIP backup (metadata + digital files organized in virtual folder hierarchy)
+  app.post('/api/backup/export-zip', requireFirebaseAuth, rateLimit(10, 60_000), async (req, res) => {
+    try {
+      const { metadata, files } = req.body as {
+        metadata: Record<string, unknown>;
+        files: Array<{ fileId: string; accessKey: string; folderPath: string; originalName: string }>;
+      };
+      if (!metadata || !Array.isArray(files)) {
+        return res.status(400).json({ error: 'Payload backup tidak lengkap.' });
+      }
+
+      const zip = new JSZip();
+      zip.file('metadata.json', JSON.stringify(metadata, null, 2));
+
+      let packagedCount = 0;
+      let totalFileBytes = 0;
+
+      for (const item of files) {
+        if (!item.fileId || !/^[a-zA-Z0-9_\-]{6,128}$/.test(item.fileId) || !item.accessKey) {
+          continue;
+        }
+        const metaPath = resolveSafeVaultPath(`${item.fileId}.meta.json`);
+        const binPath = resolveSafeVaultPath(`${item.fileId}.bin`);
+        if (!fs.existsSync(metaPath) || !fs.existsSync(binPath)) continue;
+
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as VaultMeta;
+        if (!safeEqualHex(sha256Hex(item.accessKey), meta.accessKeyHash)) continue;
+
+        const buf = fs.readFileSync(binPath);
+        const safeFolder = (item.folderPath || 'Arsip')
+          .split('/')
+          .map((seg) => sanitizeFilename(seg))
+          .filter(Boolean)
+          .join('/');
+        const safeFileName = `${item.fileId}_${sanitizeFilename(item.originalName || meta.originalName)}`;
+        zip.file(`dokumen/${safeFolder}/${safeFileName}`, buf);
+        packagedCount += 1;
+        totalFileBytes += buf.length;
+      }
+
+      const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      const checksum = sha256Hex(zipBuffer);
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="SIMARSIP_Backup_${new Date().toISOString().slice(0, 10)}.zip"`);
+      res.setHeader('X-Backup-Checksum', checksum);
+      res.setHeader('X-Backup-File-Count', String(packagedCount));
+      res.setHeader('X-Backup-File-Bytes', String(totalFileBytes));
+      res.setHeader('Access-Control-Expose-Headers', 'X-Backup-Checksum, X-Backup-File-Count, X-Backup-File-Bytes');
+      return res.send(zipBuffer);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal membuat paket backup.';
+      return res.status(500).json({ error: message });
+    }
+  });
+
+  // Restore files from a backup ZIP package
+  app.post(
+    '/api/backup/restore-zip',
+    requireFirebaseAuth,
+    rateLimit(5, 60_000),
+    upload.single('backup'),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        if (!req.file) {
+          return res.status(400).json({ error: 'File ZIP backup tidak ditemukan.' });
+        }
+        const zip = await JSZip.loadAsync(req.file.buffer);
+        const metaEntry = zip.file('metadata.json');
+        if (!metaEntry) {
+          return res.status(400).json({ error: 'Paket backup tidak valid: metadata.json tidak ditemukan.' });
+        }
+        const metadataRaw = await metaEntry.async('string');
+        const metadata = JSON.parse(metadataRaw);
+        const checksum = sha256Hex(req.file.buffer);
+
+        const restoredFiles: Record<
+          string,
+          { fileId: string; accessKey: string; sha256: string; sizeBytes: number }
+        > = {};
+
+        const entries = Object.keys(zip.files);
+        for (const entryPath of entries) {
+          if (!entryPath.startsWith('dokumen/') || zip.files[entryPath].dir) continue;
+          const baseName = path.basename(entryPath);
+          const sepIdx = baseName.indexOf('_');
+          if (sepIdx <= 0) continue;
+          const oldFileId = baseName.slice(0, sepIdx);
+          const originalName = sanitizeFilename(baseName.slice(sepIdx + 1));
+          const ext = path.extname(originalName).toLowerCase();
+          if (!ALLOWED_EXTENSIONS.has(ext)) continue;
+
+          const buf = await zip.files[entryPath].async('nodebuffer');
+          if (buf.length === 0 || buf.length > MAX_FILE_BYTES) continue;
+
+          const newFileId = `file_${crypto.randomUUID().replace(/-/g, '')}`;
+          const newAccessKey = crypto.randomBytes(24).toString('hex');
+          const sha256 = sha256Hex(buf);
+
+          const mimeGuess =
+            ext === '.pdf'
+              ? 'application/pdf'
+              : ext === '.png'
+              ? 'image/png'
+              : ext === '.jpg' || ext === '.jpeg'
+              ? 'image/jpeg'
+              : ext === '.docx'
+              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              : ext === '.doc'
+              ? 'application/msword'
+              : ext === '.xlsx'
+              ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              : 'application/vnd.ms-excel';
+
+          const meta: VaultMeta = {
+            fileId: newFileId,
+            originalName,
+            mimeType: mimeGuess,
+            sizeBytes: buf.length,
+            sha256,
+            accessKeyHash: sha256Hex(newAccessKey),
+            uploadedByUid: req.firebaseUser!.uid,
+            createdAt: new Date().toISOString(),
+          };
+          fs.writeFileSync(resolveSafeVaultPath(`${newFileId}.bin`), buf);
+          fs.writeFileSync(resolveSafeVaultPath(`${newFileId}.meta.json`), JSON.stringify(meta, null, 2));
+
+          restoredFiles[oldFileId] = {
+            fileId: newFileId,
+            accessKey: newAccessKey,
+            sha256,
+            sizeBytes: buf.length,
+          };
+        }
+
+        return res.json({
+          valid: true,
+          checksum,
+          metadata,
+          restoredFiles,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal memvalidasi paket backup.';
+        return res.status(400).json({ error: message });
+      }
+    }
+  );
+
+  // Check Gemini AI availability without leaking secrets
+  app.get('/api/ai/status', requireFirebaseAuth, (_req, res) => {
+    const key = process.env.GEMINI_API_KEY;
+    const configured = Boolean(key && key.trim() && key !== 'MY_GEMINI_API_KEY');
+    res.json({ configured, model: 'gemini-4-hydrogen' });
+  });
+
+  // Optional Gemini AI document extraction & OCR indexing
+  app.post(
+    '/api/ai/extract-letter',
+    requireFirebaseAuth,
+    rateLimit(20, 60_000),
+    upload.single('file'),
+    async (req: AuthedRequest, res: Response) => {
+      const apiKey = process.env.GEMINI_API_KEY;
+      if (!apiKey || !apiKey.trim() || apiKey === 'MY_GEMINI_API_KEY') {
+        return res.status(503).json({
+          error:
+            'Layanan AI belum dikonfigurasi. Atur GEMINI_API_KEY pada panel Settings > Secrets untuk mengaktifkan ekstraksi dokumen otomatis.',
+        });
+      }
+
+      try {
+        const file = req.file;
+        if (!file) {
+          return res.status(400).json({ error: 'Unggah file gambar atau PDF surat terlebih dahulu.' });
+        }
+        const supportedForAi = new Set(['application/pdf', 'image/jpeg', 'image/jpg', 'image/png']);
+        if (!supportedForAi.has(file.mimetype)) {
+          return res.status(400).json({
+            error: 'Ekstraksi AI mendukung dokumen PDF, JPG, atau PNG.',
+          });
+        }
+
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        });
+
+        const base64Data = file.buffer.toString('base64');
+        const mimeType = file.mimetype === 'image/jpg' ? 'image/jpeg' : file.mimetype;
+        const inputBlock =
+          mimeType === 'application/pdf'
+            ? ({ type: 'document', mime_type: 'application/pdf', data: base64Data } as const)
+            : ({ type: 'image', mime_type: mimeType, data: base64Data } as const);
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          store: false,
+          system_instruction:
+            'Anda adalah asisten ahli administrasi persuratan dan kearsipan Indonesia. Ekstrak metadata surat resmi secara akurat dalam Bahasa Indonesia. Jika suatu informasi tidak tercantum jelas pada dokumen, kembalikan string kosong.',
+          input: [
+            inputBlock,
+            {
+              type: 'text',
+              text: 'Analisis dokumen surat ini dan ekstrak nomor surat, tanggal surat (format YYYY-MM-DD jika bisa dideteksi), perihal, nama pengirim, instansi pengirim, nama penerima, instansi tujuan, saran jenis surat (misal Surat Undangan, Surat Edaran, Surat Keputusan, Surat Permohonan, dll), saran kode klasifikasi singkat, maksimal 5 kata kunci tag, ringkasan 2 kalimat isi surat, serta kutipan teks OCR penting untuk indeks pencarian.',
+            },
+          ],
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                letterNumber: { type: 'string' },
+                letterDate: { type: 'string' },
+                subject: { type: 'string' },
+                senderName: { type: 'string' },
+                senderInstitution: { type: 'string' },
+                recipientName: { type: 'string' },
+                recipientInstitution: { type: 'string' },
+                suggestedTypeName: { type: 'string' },
+                suggestedClassificationCode: { type: 'string' },
+                suggestedTags: { type: 'array', items: { type: 'string' } },
+                summary: { type: 'string' },
+                ocrTextExcerpt: { type: 'string' },
+              },
+              required: ['subject', 'summary', 'ocrTextExcerpt'],
+            },
+          },
+        });
+
+        const rawJson = interaction.output_text?.trim() || '{}';
+        const extracted = JSON.parse(rawJson);
+        return res.json({ extracted });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal memproses dokumen dengan AI.';
+        return res.status(502).json({ error: `Kesalahan layanan AI: ${message}` });
+      }
+    }
+  );
+
+  // Vite middleware for dev, static dist for production
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT || 3000);
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`SIMARSIP server listening on http://0.0.0.0:${port}`);
+  });
+}
+
+startServer();

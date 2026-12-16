@@ -1,0 +1,825 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  CheckCircle2,
+  DatabaseBackup,
+  Download,
+  History,
+  Save,
+  Shield,
+  Sparkles,
+  Upload,
+  Users,
+} from 'lucide-react';
+import { db } from '../../lib/firebase';
+import {
+  DEFAULT_INSTITUTION_LOGO,
+  DEFAULT_INSTITUTION_NAME,
+  DEFAULT_INSTITUTION_SHORT,
+  ROLE_LABELS,
+  type ArchiveDocument,
+  type ArchiveRecord,
+  type AuditLogEntry,
+  type BackupHistoryEntry,
+  type ClassificationCode,
+  type Disposition,
+  type LetterType,
+  type OrganizationalUnit,
+  type SystemSettings,
+  type UserAccount,
+  type UserRole,
+  type UserStatus,
+} from '../../types/simarsip';
+import { formatBytes, formatWaktuIndonesia, generateDocId } from '../../lib/utils';
+import { exportBackupZip, restoreBackupZip } from '../../lib/apiClient';
+import {
+  logAudit,
+  saveArchiveDocumentMetadata,
+  saveBackupHistoryRecord,
+  updateSystemSettings,
+} from '../../services/firestoreService';
+import { useToast } from '../ToastContext';
+import { ConfirmDialog } from '../ConfirmDialog';
+
+interface AdminSystemViewsProps {
+  mode: 'manajemen-pengguna' | 'riwayat-aktivitas' | 'backup-restore' | 'pengaturan';
+  user: UserAccount;
+  usersList: UserAccount[];
+  units: OrganizationalUnit[];
+  archives: ArchiveRecord[];
+  documents: ArchiveDocument[];
+  dispositions: Disposition[];
+  letterTypes: LetterType[];
+  classifications: ClassificationCode[];
+  auditLogs: AuditLogEntry[];
+  backupHistory: BackupHistoryEntry[];
+  settings: SystemSettings | null;
+  aiAvailable: boolean;
+  onRefresh: () => Promise<void>;
+}
+
+export function AdminSystemViews({
+  mode,
+  user,
+  usersList,
+  units,
+  archives,
+  documents,
+  dispositions,
+  letterTypes,
+  classifications,
+  auditLogs,
+  backupHistory,
+  settings,
+  aiAvailable,
+  onRefresh,
+}: AdminSystemViewsProps) {
+  const { showToast } = useToast();
+
+  // Audit filter
+  const [auditFilter, setAuditFilter] = useState('');
+
+  // Backup / Restore state
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restorePreview, setRestorePreview] = useState<{
+    checksum: string;
+    metadata: Record<string, unknown>;
+    restoredFiles: Record<string, { fileId: string; accessKey: string; sha256: string; sizeBytes: number }>;
+  } | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState(false);
+
+  // Settings form state
+  const [instName, setInstName] = useState(
+    settings?.institutionName || DEFAULT_INSTITUTION_NAME
+  );
+  const [instShort, setInstShort] = useState(
+    settings?.institutionShortName || DEFAULT_INSTITUTION_SHORT
+  );
+  const [instAddress, setInstAddress] = useState(settings?.institutionAddress || '');
+  const [instPhone, setInstPhone] = useState(settings?.institutionPhone || '');
+  const [instEmail, setInstEmail] = useState(settings?.institutionEmail || '');
+  const [instWebsite, setInstWebsite] = useState(settings?.institutionWebsite || '');
+  const [logoUrl, setLogoUrl] = useState(settings?.logoUrl || DEFAULT_INSTITUTION_LOGO);
+  const [kop1, setKop1] = useState(settings?.kopHeaderLine1 || '');
+  const [kop2, setKop2] = useState(settings?.kopHeaderLine2 || '');
+  const [kop3, setKop3] = useState(settings?.kopHeaderLine3 || '');
+  const [sigName, setSigName] = useState(settings?.defaultSignatoryName || '');
+  const [sigTitle, setSigTitle] = useState(settings?.defaultSignatoryTitle || '');
+  const [aiEnabled, setAiEnabled] = useState(settings?.aiEnabled ?? true);
+  const [aiAllowConf, setAiAllowConf] = useState(settings?.aiAllowConfidential ?? false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  useEffect(() => {
+    if (!settings) return;
+    setInstName(settings.institutionName || DEFAULT_INSTITUTION_NAME);
+    setInstShort(settings.institutionShortName || DEFAULT_INSTITUTION_SHORT);
+    setInstAddress(settings.institutionAddress || '');
+    setInstPhone(settings.institutionPhone || '');
+    setInstEmail(settings.institutionEmail || '');
+    setInstWebsite(settings.institutionWebsite || '');
+    setLogoUrl(settings.logoUrl || DEFAULT_INSTITUTION_LOGO);
+    setKop1(settings.kopHeaderLine1 || '');
+    setKop2(settings.kopHeaderLine2 || '');
+    setKop3(settings.kopHeaderLine3 || '');
+    setSigName(settings.defaultSignatoryName || '');
+    setSigTitle(settings.defaultSignatoryTitle || '');
+    setAiEnabled(settings.aiEnabled ?? true);
+    setAiAllowConf(settings.aiAllowConfidential ?? false);
+  }, [settings]);
+
+  const filteredLogs = useMemo(() => {
+    const q = auditFilter.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter(
+      (l) =>
+        l.actorName.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q) ||
+        l.summary.toLowerCase().includes(q)
+    );
+  }, [auditLogs, auditFilter]);
+
+  const handleUpdateUser = async (
+    target: UserAccount,
+    patch: { role?: UserRole; status?: UserStatus; unitId?: string; allowedUnitIds?: string[] }
+  ) => {
+    try {
+      const unitObj = units.find((u) => u.id === (patch.unitId ?? target.unitId));
+      const nextRole = patch.role ?? target.role;
+      const nextStatus = patch.status ?? target.status;
+      const nextUnitId = patch.unitId !== undefined ? patch.unitId : target.unitId || '';
+      const nextUnitName = unitObj?.name || target.unitName || '';
+
+      await updateDoc(doc(db, 'users', target.uid), {
+        role: nextRole,
+        status: nextStatus,
+        unitId: nextUnitId,
+        unitName: nextUnitName,
+        allowedUnitIds: patch.allowedUnitIds ?? target.allowedUnitIds ?? (nextUnitId ? [nextUnitId] : []),
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'user_directory', target.uid), {
+        role: nextRole,
+        status: nextStatus,
+        unitId: nextUnitId,
+        unitName: nextUnitName,
+        updatedAt: serverTimestamp(),
+      });
+      await logAudit({
+        actor: user,
+        action: 'UBAH_HAK_AKSES_PENGGUNA',
+        entityType: 'users',
+        entityId: target.uid,
+        summary: `Memperbarui pengguna ${target.displayName}: peran ${ROLE_LABELS[nextRole]}, status ${nextStatus}`,
+      });
+      await onRefresh();
+      showToast(`Hak akses ${target.displayName} diperbarui.`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memperbarui pengguna.', 'error');
+    }
+  };
+
+  const buildFullBackupPayload = () => {
+    const filesPayload = documents.map((d) => {
+      const arc = archives.find((a) => a.id === d.archiveId);
+      const dirLabel = arc?.direction === 'outgoing' ? 'Surat_Keluar' : 'Surat_Masuk';
+      const folderPath = `${arc?.year || 'Arsip'}/${arc?.unitName || 'Umum'}/${dirLabel}/${
+        arc?.letterTypeName || 'Lainnya'
+      }`;
+      return {
+        fileId: d.fileId,
+        accessKey: d.accessKey,
+        folderPath,
+        originalName: d.originalName,
+      };
+    });
+
+    return {
+      metadata: {
+        exportedAt: new Date().toISOString(),
+        exportedBy: user.email,
+        app: 'SIMARSIP',
+        archives,
+        documents,
+        dispositions,
+        units,
+        letterTypes,
+        classifications,
+        settings,
+      },
+      files: filesPayload,
+    };
+  };
+
+  const handleCreateManualBackup = async (type: 'manual' | 'pre_restore' = 'manual') => {
+    setBackingUp(true);
+    try {
+      const payload = buildFullBackupPayload();
+      const { blob, checksum, fileCount, totalFileBytes } = await exportBackupZip(payload);
+
+      // Trigger download
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `SIMARSIP_Backup_${type}_${new Date().toISOString().slice(0, 10)}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      await saveBackupHistoryRecord(user, {
+        type,
+        recordCount: archives.length + dispositions.length,
+        fileCount,
+        totalBytes: totalFileBytes,
+        checksum,
+        status: 'berhasil',
+        notes:
+          type === 'pre_restore'
+            ? 'Backup otomatis sebelum pemulihan data'
+            : 'Backup lengkap metadata dan dokumen digital',
+      });
+      await onRefresh();
+      showToast(
+        `Backup berhasil (${archives.length} arsip, ${fileCount} dokumen). Checksum: ${checksum.slice(0, 12)}...`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Proses backup gagal.', 'error');
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handleUploadBackupForValidation = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setRestoring(true);
+    try {
+      const result = await restoreBackupZip(file);
+      setRestorePreview({
+        checksum: result.checksum,
+        metadata: result.metadata,
+        restoredFiles: result.restoredFiles,
+      });
+      showToast('Paket backup valid dan siap dipulihkan dengan persetujuan administrator.', 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Paket backup tidak valid.', 'error');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleExecuteRestore = async () => {
+    if (!restorePreview || user.role !== 'super_admin') return;
+    setRestoring(true);
+    try {
+      // 1. Pre-restore backup of current state
+      await handleCreateManualBackup('pre_restore');
+
+      const meta = restorePreview.metadata as {
+        archives?: ArchiveRecord[];
+        documents?: ArchiveDocument[];
+      };
+      const restoredArchives = Array.isArray(meta.archives) ? meta.archives : [];
+      const restoredDocs = Array.isArray(meta.documents) ? meta.documents : [];
+
+      for (const arc of restoredArchives) {
+        const newId = arc.id || generateDocId('arc');
+        await setDoc(doc(db, 'archives', newId), {
+          ...arc,
+          id: newId,
+          createdByUid: user.uid,
+          createdByName: user.displayName,
+          updatedByUid: user.uid,
+          updatedByName: user.displayName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      for (const d of restoredDocs) {
+        const mapped = restorePreview.restoredFiles[d.fileId];
+        if (!mapped) continue;
+        await saveArchiveDocumentMetadata(user, {
+          archiveId: d.archiveId,
+          fileId: mapped.fileId,
+          accessKey: mapped.accessKey,
+          originalName: d.originalName,
+          mimeType: d.mimeType,
+          sizeBytes: mapped.sizeBytes,
+          sha256: mapped.sha256,
+          docRole: d.docRole,
+          version: d.version || 1,
+          confidentiality: d.confidentiality,
+          isRestrictedConfidential: d.isRestrictedConfidential,
+          unitId: d.unitId,
+        });
+      }
+
+      await logAudit({
+        actor: user,
+        action: 'RESTORE_BACKUP',
+        entityType: 'backup_history',
+        entityId: restorePreview.checksum.slice(0, 24),
+        summary: `Memulihkan ${restoredArchives.length} arsip dan ${restoredDocs.length} dokumen dari backup`,
+      });
+      setRestorePreview(null);
+      setConfirmRestore(false);
+      await onRefresh();
+      showToast('Pemulihan arsip dan dokumen berhasil diselesaikan.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memulihkan backup.', 'error');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  if (mode === 'manajemen-pengguna') {
+    return (
+      <div className="space-y-4">
+        <div>
+          <h2 className="text-lg font-bold flex items-center gap-2">
+            <Users className="w-5 h-5 text-emerald-700" />
+            Manajemen Pengguna & Hak Akses (RBAC)
+          </h2>
+          <p className="text-xs text-slate-500">
+            Pengguna baru berstatus Menunggu Persetujuan hingga Super Administrator menetapkan peran
+            dan unit kerja.
+          </p>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 uppercase">
+                <tr>
+                  <th className="py-3 px-4">Nama & Email</th>
+                  <th className="py-3 px-3">Peran</th>
+                  <th className="py-3 px-3">Unit Kerja</th>
+                  <th className="py-3 px-3">Status Akun</th>
+                  <th className="py-3 px-4 text-right">Tindakan Cepat</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {usersList.map((u) => (
+                  <tr key={u.uid}>
+                    <td className="py-3 px-4">
+                      <p className="font-semibold text-sm">{u.displayName}</p>
+                      <p className="text-slate-500">{u.email}</p>
+                    </td>
+                    <td className="py-3 px-3">
+                      <select
+                        disabled={u.uid === user.uid}
+                        value={u.role}
+                        onChange={(e) => handleUpdateUser(u, { role: e.target.value as UserRole })}
+                        className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      >
+                        {Object.entries(ROLE_LABELS).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="py-3 px-3">
+                      <select
+                        value={u.unitId || ''}
+                        onChange={(e) =>
+                          handleUpdateUser(u, {
+                            unitId: e.target.value,
+                            allowedUnitIds: e.target.value ? [e.target.value] : [],
+                          })
+                        }
+                        className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      >
+                        <option value="">-- Pilih Unit --</option>
+                        {units.map((un) => (
+                          <option key={un.id} value={un.id}>
+                            {un.name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="py-3 px-3 font-medium">
+                      {u.status === 'active' ? (
+                        <span className="text-emerald-700 dark:text-emerald-400">Aktif</span>
+                      ) : u.status === 'pending' ? (
+                        <span className="text-amber-600 dark:text-amber-400">Menunggu Persetujuan</span>
+                      ) : (
+                        <span className="text-red-600">Dinonaktifkan</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right space-x-2">
+                      {u.status !== 'active' && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateUser(u, { status: 'active' })}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Setujui
+                        </button>
+                      )}
+                      {u.status === 'active' && u.uid !== user.uid && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateUser(u, { status: 'disabled' })}
+                          className="px-3 py-1.5 text-red-600 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-50 cursor-pointer"
+                        >
+                          Nonaktifkan
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === 'riwayat-aktivitas') {
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold flex items-center gap-2">
+              <History className="w-5 h-5 text-emerald-700" />
+              Audit Trail & Riwayat Aktivitas
+            </h2>
+            <p className="text-xs text-slate-500">
+              Catatan jejak audit bersifat permanen dan dilindungi dari pengubahan atau penghapusan.
+            </p>
+          </div>
+          <input
+            type="text"
+            value={auditFilter}
+            onChange={(e) => setAuditFilter(e.target.value)}
+            placeholder="Filter petugas atau aktivitas..."
+            className="px-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg w-full sm:w-64"
+          />
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 uppercase">
+                <tr>
+                  <th className="py-2.5 px-4">Waktu (WIB)</th>
+                  <th className="py-2.5 px-3">Pengguna</th>
+                  <th className="py-2.5 px-3">Aksi</th>
+                  <th className="py-2.5 px-3">Ringkasan Aktivitas</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredLogs.map((l) => (
+                  <tr key={l.id}>
+                    <td className="py-2.5 px-4 font-mono whitespace-nowrap text-slate-500">
+                      {formatWaktuIndonesia(l.createdAt)}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <p className="font-semibold">{l.actorName}</p>
+                      <p className="text-[11px] text-slate-400">{l.actorRole}</p>
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                      {l.action}
+                    </td>
+                    <td className="py-2.5 px-3">{l.summary}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (mode === 'backup-restore') {
+    return (
+      <div className="space-y-6">
+        <div>
+          <h2 className="text-lg font-bold flex items-center gap-2">
+            <DatabaseBackup className="w-5 h-5 text-emerald-700" />
+            Backup & Restore Data Lengkap
+          </h2>
+          <p className="text-xs text-slate-500">
+            Backup mengemas seluruh metadata database dan file dokumen digital ke dalam paket ZIP
+            berstruktur folder beserta checksum SHA-256.
+          </p>
+        </div>
+
+        <div className="grid sm:grid-cols-2 gap-4 text-xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-semibold">Buat Backup Lengkap (.ZIP)</h3>
+            <p className="text-slate-500 leading-relaxed">
+              Mencakup {archives.length} entri arsip, {documents.length} file dokumen digital dalam
+              struktur folder virtual, serta konfigurasi lembaga.
+            </p>
+            <button
+              type="button"
+              disabled={backingUp}
+              onClick={() => handleCreateManualBackup('manual')}
+              className="inline-flex items-center gap-2 px-4 py-2 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-4 h-4" />
+              {backingUp ? 'Mengemas Backup...' : 'Unduh Paket Backup Lengkap'}
+            </button>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-semibold">Restore dari Paket Backup</h3>
+            <p className="text-slate-500 leading-relaxed">
+              Sistem akan memvalidasi integritas paket dan membuat backup kondisi terkini secara
+              otomatis sebelum pemulihan dijalankan.
+            </p>
+            {user.role === 'super_admin' ? (
+              <label className="inline-flex items-center gap-2 px-4 py-2 font-semibold text-slate-800 dark:text-slate-100 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-lg cursor-pointer">
+                <Upload className="w-4 h-4" />
+                {restoring ? 'Memvalidasi...' : 'Pilih File Backup (.ZIP)'}
+                <input
+                  type="file"
+                  accept=".zip"
+                  className="hidden"
+                  onChange={handleUploadBackupForValidation}
+                />
+              </label>
+            ) : (
+              <p className="text-amber-600">Hanya Super Administrator yang berwenang melakukan restore.</p>
+            )}
+          </div>
+        </div>
+
+        {restorePreview && (
+          <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 space-y-3 text-xs">
+            <p className="font-semibold text-emerald-900 dark:text-emerald-200">
+              Paket Backup Tervalidasi (Checksum SHA-256: {restorePreview.checksum.slice(0, 20)}...)
+            </p>
+            <p>
+              Siap memulihkan{' '}
+              <strong>
+                {Array.isArray(restorePreview.metadata.archives)
+                  ? restorePreview.metadata.archives.length
+                  : 0}
+              </strong>{' '}
+              arsip dan <strong>{Object.keys(restorePreview.restoredFiles).length}</strong> dokumen
+              digital.
+            </p>
+            <button
+              type="button"
+              disabled={restoring}
+              onClick={() => setConfirmRestore(true)}
+              className="px-4 py-2 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+            >
+              Setujui & Jalankan Restore
+            </button>
+          </div>
+        )}
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+            <h3 className="text-sm font-semibold">Riwayat Backup</h3>
+          </div>
+          {backupHistory.length === 0 ? (
+            <p className="p-8 text-center text-xs text-slate-500">Belum ada riwayat backup tercatat.</p>
+          ) : (
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 uppercase">
+                <tr>
+                  <th className="py-2.5 px-4">Waktu</th>
+                  <th className="py-2.5 px-3">Jenis</th>
+                  <th className="py-2.5 px-3">Isi Paket</th>
+                  <th className="py-2.5 px-3">Checksum SHA-256</th>
+                  <th className="py-2.5 px-3">Petugas</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {backupHistory.map((b) => (
+                  <tr key={b.id}>
+                    <td className="py-2.5 px-4 font-mono">{formatWaktuIndonesia(b.createdAt)}</td>
+                    <td className="py-2.5 px-3 capitalize">{b.type.replace('_', ' ')}</td>
+                    <td className="py-2.5 px-3 font-mono">
+                      {b.recordCount} data · {b.fileCount} file ({formatBytes(b.totalBytes)})
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-slate-500">
+                      {b.checksum.slice(0, 16)}...
+                    </td>
+                    <td className="py-2.5 px-3">{b.createdByName}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <ConfirmDialog
+          open={confirmRestore}
+          loading={restoring}
+          title="Konfirmasi Pemulihan Data (Restore)"
+          description="Sistem akan membuat backup kondisi saat ini terlebih dahulu, lalu memulihkan data dan file dari paket ZIP terpilih. Lanjutkan?"
+          confirmLabel="Ya, Pulihkan Data"
+          onCancel={() => setConfirmRestore(false)}
+          onConfirm={handleExecuteRestore}
+        />
+      </div>
+    );
+  }
+
+  // pengaturan
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-lg font-bold">Pengaturan Identitas Lembaga & Sistem</h2>
+        <p className="text-xs text-slate-500">
+          Seluruh identitas lembaga, kop surat cetak, dan kebijakan fitur dapat diubah tanpa
+          menyentuh source code.
+        </p>
+      </div>
+
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setSavingSettings(true);
+          try {
+            await updateSystemSettings(user, {
+              id: 'main',
+              institutionName: instName.trim(),
+              institutionShortName: instShort.trim(),
+              institutionAddress: instAddress.trim(),
+              institutionPhone: instPhone.trim(),
+              institutionEmail: instEmail.trim(),
+              institutionWebsite: instWebsite.trim(),
+              logoUrl: logoUrl.trim(),
+              kopHeaderLine1: kop1.trim(),
+              kopHeaderLine2: kop2.trim(),
+              kopHeaderLine3: kop3.trim(),
+              defaultSignatoryName: sigName.trim(),
+              defaultSignatoryTitle: sigTitle.trim(),
+              defaultNumberingPattern: settings?.defaultNumberingPattern || '',
+              aiEnabled,
+              aiAllowConfidential: aiAllowConf,
+              updatedByUid: user.uid,
+            });
+            await onRefresh();
+            showToast('Pengaturan lembaga berhasil diperbarui.', 'success');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.', 'error');
+          } finally {
+            setSavingSettings(false);
+          }
+        }}
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 text-xs"
+      >
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block font-medium mb-1">Nama Resmi Lembaga / Pesantren *</label>
+            <input
+              type="text"
+              required
+              value={instName}
+              onChange={(e) => setInstName(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Singkatan Lembaga *</label>
+            <input
+              type="text"
+              required
+              value={instShort}
+              onChange={(e) => setInstShort(e.target.value)}
+              className="w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Alamat Sekretariat</label>
+            <input
+              type="text"
+              value={instAddress}
+              onChange={(e) => setInstAddress(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">URL Logo Lembaga</label>
+            <input
+              type="text"
+              value={logoUrl}
+              onChange={(e) => setLogoUrl(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Telepon</label>
+            <input
+              type="text"
+              value={instPhone}
+              onChange={(e) => setInstPhone(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Email Resmi</label>
+            <input
+              type="email"
+              value={instEmail}
+              onChange={(e) => setInstEmail(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Kop Surat Baris 1 (Judul Yayasan)</label>
+            <input
+              type="text"
+              value={kop1}
+              onChange={(e) => setKop1(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Kop Surat Baris 2 (Unit / Sekretariat)</label>
+            <input
+              type="text"
+              value={kop2}
+              onChange={(e) => setKop2(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-medium mb-1">Kop Surat Baris 3 (Alamat & Kontak)</label>
+            <input
+              type="text"
+              value={kop3}
+              onChange={(e) => setKop3(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Pejabat Penandatangan Default</label>
+            <input
+              type="text"
+              value={sigName}
+              onChange={(e) => setSigName(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+          <div>
+            <label className="block font-medium mb-1">Jabatan Penandatangan Default</label>
+            <input
+              type="text"
+              value={sigTitle}
+              onChange={(e) => setSigTitle(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+        </div>
+
+        {/* AI & Security Policy */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <h3 className="text-sm font-semibold flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-emerald-700" />
+            Integrasi Gemini AI & Keamanan Layanan Eksternal
+          </h3>
+          <p className="text-slate-500">
+            Status Kunci API Server:{' '}
+            <strong>{aiAvailable ? 'Terkonfigurasi' : 'Belum Diatur (Settings > Secrets)'}</strong>.
+            Aplikasi tetap berjalan penuh walaupun fitur AI dinonaktifkan.
+          </p>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={aiEnabled}
+              onChange={(e) => setAiEnabled(e.target.checked)}
+            />
+            <span>Aktifkan bantuan ekstraksi metadata & OCR surat menggunakan Gemini AI</span>
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={aiAllowConf}
+              onChange={(e) => setAiAllowConf(e.target.checked)}
+            />
+            <span className="flex items-center gap-1">
+              <Shield className="w-3.5 h-3.5 text-amber-600" />
+              Izinkan pemrosesan AI untuk surat berkategori Rahasia (tidak disarankan secara default)
+            </span>
+          </label>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingSettings}
+            className="inline-flex items-center gap-2 px-5 py-2.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+          >
+            <Save className="w-4 h-4" />
+            {savingSettings ? 'Menyimpan...' : 'Simpan Pengaturan'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
