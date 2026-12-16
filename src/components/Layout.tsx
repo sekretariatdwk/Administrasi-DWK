@@ -169,7 +169,7 @@ export function Layout({
               alt="Logo Lembaga"
               referrerPolicy="no-referrer"
               onError={() => setLogoError(true)}
-              className="w-8 h-8 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+              className="w-8 h-8 rounded-lg object-contain shrink-0 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5"
             />
           ) : (
             <div className="w-8 h-8 rounded-lg bg-emerald-700 text-white flex items-center justify-center font-bold text-sm shrink-0">

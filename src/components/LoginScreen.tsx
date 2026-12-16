@@ -104,7 +104,7 @@ export function LoginScreen({
               alt="Logo Lembaga SIMARSIP"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className="w-11 h-11 rounded-lg object-cover bg-white p-0.5"
+              className="w-[52px] h-[52px] rounded-lg object-contain bg-[#443030] p-0.5"
             />
           ) : (
             <div className="w-11 h-11 rounded-lg bg-emerald-800 flex items-center justify-center">

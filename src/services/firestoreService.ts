@@ -185,16 +185,40 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
     const settingsSnap = await getDoc(doc(db, 'system_settings', 'main'));
     if (settingsSnap.exists()) {
       const existingData = settingsSnap.data() as SystemSettings;
-      // Only migrate if still holding the unedited generic placeholder
-      if (existingData.institutionName === 'Pondok Pesantren & Lembaga Pendidikan Islam') {
+      const needsLogoUpdate =
+        !existingData.logoUrl ||
+        existingData.logoUrl === '/src/assets/images/simarsip_crest_logo_1797401006361.jpg';
+      if (
+        existingData.institutionName === 'Pondok Pesantren & Lembaga Pendidikan Islam' ||
+        existingData.institutionShortName === 'PP.DLWK' ||
+        existingData.institutionShortName === 'PP.DWK' ||
+        needsLogoUpdate
+      ) {
         const upgradeBatch = writeBatch(db);
         upgradeBatch.update(doc(db, 'system_settings', 'main'), {
           institutionName: 'Pondok Pesantren Darul Lughah Wal Karomah',
-          institutionShortName: 'PP.DLWK',
-          institutionAddress: 'Sekretariat Pondok Pesantren Darul Lughah Wal Karomah',
-          kopHeaderLine1: 'PONDOK PESANTREN DARUL LUGHAH WAL KAROMAH',
-          kopHeaderLine2: 'SEKRETARIAT PUSAT TATA USAHA & KEARSIPAN DIGITAL',
-          kopHeaderLine3: 'Sistem Informasi Manajemen Persuratan dan Arsip Digital (SIMARSIP)',
+          institutionShortName: 'PP DWK',
+          logoUrl: needsLogoUpdate ? '/assets/aistudio/logo_890120b2.png' : existingData.logoUrl,
+          institutionAddress:
+            existingData.institutionAddress &&
+            existingData.institutionAddress !== 'Jl. Raya Pendidikan No. 01, Sekretariat Pusat Yayasan'
+              ? existingData.institutionAddress
+              : 'Sekretariat Pondok Pesantren Darul Lughah Wal Karomah',
+          kopHeaderLine1:
+            existingData.kopHeaderLine1 &&
+            existingData.kopHeaderLine1 !== 'YAYASAN PENDIDIKAN DAN PONDOK PESANTREN'
+              ? existingData.kopHeaderLine1
+              : 'PONDOK PESANTREN DARUL LUGHAH WAL KAROMAH',
+          kopHeaderLine2:
+            existingData.kopHeaderLine2 &&
+            existingData.kopHeaderLine2 !== 'SEKRETARIAT PUSAT TATA USAHA & KEARSIPAN'
+              ? existingData.kopHeaderLine2
+              : 'SEKRETARIAT PUSAT TATA USAHA & KEARSIPAN DIGITAL',
+          kopHeaderLine3:
+            existingData.kopHeaderLine3 &&
+            !existingData.kopHeaderLine3.includes('(0321) 000-000')
+              ? existingData.kopHeaderLine3
+              : 'Sistem Informasi Manajemen Persuratan dan Arsip Digital (SIMARSIP)',
           updatedByUid: user.uid,
           updatedAt: serverTimestamp(),
         });
@@ -204,15 +228,8 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
           orgSnap.data()?.name === 'Pondok Pesantren & Yayasan Pendidikan Utama'
         ) {
           upgradeBatch.update(doc(db, 'organizations', 'org_utama'), {
-            code: 'PP.DLWK',
+            code: 'PP.DWK',
             name: 'Pondok Pesantren Darul Lughah Wal Karomah',
-            updatedAt: serverTimestamp(),
-          });
-        }
-        const fmtSnap = await getDoc(doc(db, 'numbering_formats', 'fmt_standar'));
-        if (fmtSnap.exists() && fmtSnap.data()?.orgCode === 'PP.DWK') {
-          upgradeBatch.update(doc(db, 'numbering_formats', 'fmt_standar'), {
-            orgCode: 'PP.DLWK',
             updatedAt: serverTimestamp(),
           });
         }
@@ -227,11 +244,12 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
     batch.set(doc(db, 'system_settings', 'main'), {
       id: 'main',
       institutionName: 'Pondok Pesantren Darul Lughah Wal Karomah',
-      institutionShortName: 'PP.DLWK',
+      institutionShortName: 'PP DWK',
       institutionAddress: 'Sekretariat Pondok Pesantren Darul Lughah Wal Karomah',
       institutionPhone: '-',
       institutionEmail: user.email,
       institutionWebsite: '',
+      logoUrl: '/assets/aistudio/logo_890120b2.png',
       kopHeaderLine1: 'PONDOK PESANTREN DARUL LUGHAH WAL KAROMAH',
       kopHeaderLine2: 'SEKRETARIAT PUSAT TATA USAHA & KEARSIPAN DIGITAL',
       kopHeaderLine3: 'Sistem Informasi Manajemen Persuratan dan Arsip Digital (SIMARSIP)',
@@ -322,120 +340,142 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
 }
 
 export async function fetchAllAppData(user: UserAccount) {
-  try {
-    const isRestrictedViewer = user.role === 'viewer';
-    const isOperator = user.role === 'operator';
-    const allowedUnits = Array.from(
-      new Set([user.unitId, ...(user.allowedUnitIds || [])].filter(Boolean) as string[])
-    );
+  const safeGet = async <T>(promise: Promise<T>, op: OperationType, path: string): Promise<T> => {
+    try {
+      return await promise;
+    } catch (err) {
+      handleFirestoreError(err, op, path);
+    }
+  };
 
-    const archivesRef = collection(db, 'archives');
-    let archivesQuery;
-    if (isRestrictedViewer) {
-      if (allowedUnits.length === 0) {
-        archivesQuery = null;
-      } else {
-        archivesQuery = query(
-          archivesRef,
-          where('unitId', 'in', allowedUnits.slice(0, 10)),
-          where('isRestrictedConfidential', '==', false),
-          limit(250)
-        );
-      }
-    } else if (isOperator) {
+  const isRestrictedViewer = user.role === 'viewer';
+  const isOperator = user.role === 'operator';
+  const hasAllowedList = Boolean(user.allowedUnitIds && user.allowedUnitIds.length > 0);
+  const viewerUnits = hasAllowedList
+    ? user.allowedUnitIds!.slice(0, 10)
+    : user.unitId
+    ? [user.unitId]
+    : [];
+
+  const archivesRef = collection(db, 'archives');
+  let archivesQuery;
+  if (isRestrictedViewer) {
+    if (viewerUnits.length === 0) {
+      archivesQuery = null;
+    } else if (hasAllowedList) {
       archivesQuery = query(
         archivesRef,
+        where('unitId', 'in', viewerUnits),
         where('isRestrictedConfidential', '==', false),
         limit(250)
       );
     } else {
-      archivesQuery = query(archivesRef, orderBy('createdAt', 'desc'), limit(300));
+      archivesQuery = query(
+        archivesRef,
+        where('unitId', '==', viewerUnits[0]),
+        where('isRestrictedConfidential', '==', false),
+        limit(250)
+      );
     }
-
-    const docsRef = collection(db, 'archive_documents');
-    let docsQuery;
-    if (isRestrictedViewer) {
-      docsQuery =
-        allowedUnits.length > 0
-          ? query(
-              docsRef,
-              where('unitId', 'in', allowedUnits.slice(0, 10)),
-              where('isRestrictedConfidential', '==', false),
-              limit(300)
-            )
-          : null;
-    } else if (isOperator) {
-      docsQuery = query(docsRef, where('isRestrictedConfidential', '==', false), limit(300));
-    } else {
-      docsQuery = query(docsRef, limit(400));
-    }
-
-    const dispRef = collection(db, 'dispositions');
-    const dispQuery =
-      user.role === 'super_admin' || user.role === 'admin_persuratan' || user.role === 'pimpinan'
-        ? query(dispRef, orderBy('createdAt', 'desc'), limit(200))
-        : query(dispRef, where('toUid', '==', user.uid), limit(150));
-
-    const auditQuery =
-      user.role === 'super_admin' || user.role === 'admin_persuratan' || user.role === 'pimpinan'
-        ? query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(200))
-        : query(collection(db, 'audit_logs'), where('actorUid', '==', user.uid), limit(100));
-
-    const [
-      settingsSnap,
-      orgsSnap,
-      unitsSnap,
-      typesSnap,
-      codesSnap,
-      formatsSnap,
-      numHistSnap,
-      dirSnap,
-      archivesSnap,
-      docsSnap,
-      dispSnap,
-      auditSnap,
-      backupSnap,
-      usersSnap,
-    ] = await Promise.all([
-      getDoc(doc(db, 'system_settings', 'main')),
-      getDocs(query(collection(db, 'organizations'), limit(50))),
-      getDocs(query(collection(db, 'organizational_units'), limit(100))),
-      getDocs(query(collection(db, 'letter_types'), limit(100))),
-      getDocs(query(collection(db, 'classification_codes'), limit(100))),
-      getDocs(query(collection(db, 'numbering_formats'), limit(30))),
-      getDocs(query(collection(db, 'numbering_history'), orderBy('createdAt', 'desc'), limit(200))),
-      getDocs(query(collection(db, 'user_directory'), limit(200))),
-      archivesQuery ? getDocs(archivesQuery) : Promise.resolve(null),
-      docsQuery ? getDocs(docsQuery) : Promise.resolve(null),
-      getDocs(dispQuery),
-      getDocs(auditQuery),
-      user.role === 'super_admin' || user.role === 'admin_persuratan'
-        ? getDocs(query(collection(db, 'backup_history'), orderBy('createdAt', 'desc'), limit(50)))
-        : Promise.resolve(null),
-      user.role === 'super_admin'
-        ? getDocs(query(collection(db, 'users'), limit(200)))
-        : Promise.resolve(null),
-    ]);
-
-    return {
-      settings: settingsSnap.exists() ? (settingsSnap.data() as SystemSettings) : null,
-      organizations: orgsSnap.docs.map((d) => d.data() as Organization),
-      units: unitsSnap.docs.map((d) => d.data() as OrganizationalUnit),
-      letterTypes: typesSnap.docs.map((d) => d.data() as LetterType),
-      classifications: codesSnap.docs.map((d) => d.data() as ClassificationCode),
-      numberingFormats: formatsSnap.docs.map((d) => d.data() as NumberingFormat),
-      numberingHistory: numHistSnap.docs.map((d) => d.data() as NumberingHistoryEntry),
-      userDirectory: dirSnap.docs.map((d) => d.data() as UserDirectoryEntry),
-      archives: archivesSnap ? archivesSnap.docs.map((d) => d.data() as ArchiveRecord) : [],
-      documents: docsSnap ? docsSnap.docs.map((d) => d.data() as ArchiveDocument) : [],
-      dispositions: dispSnap.docs.map((d) => d.data() as Disposition),
-      auditLogs: auditSnap.docs.map((d) => d.data() as AuditLogEntry),
-      backupHistory: backupSnap ? backupSnap.docs.map((d) => d.data() as BackupHistoryEntry) : [],
-      users: usersSnap ? usersSnap.docs.map((d) => d.data() as UserAccount) : [],
-    };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'simarsip_collections');
+  } else if (isOperator) {
+    archivesQuery = query(
+      archivesRef,
+      where('isRestrictedConfidential', '==', false),
+      limit(250)
+    );
+  } else {
+    archivesQuery = query(archivesRef, orderBy('createdAt', 'desc'), limit(300));
   }
+
+  const docsRef = collection(db, 'archive_documents');
+  let docsQuery;
+  if (isRestrictedViewer) {
+    if (viewerUnits.length === 0) {
+      docsQuery = null;
+    } else if (hasAllowedList) {
+      docsQuery = query(
+        docsRef,
+        where('unitId', 'in', viewerUnits),
+        where('isRestrictedConfidential', '==', false),
+        limit(300)
+      );
+    } else {
+      docsQuery = query(
+        docsRef,
+        where('unitId', '==', viewerUnits[0]),
+        where('isRestrictedConfidential', '==', false),
+        limit(300)
+      );
+    }
+  } else if (isOperator) {
+    docsQuery = query(docsRef, where('isRestrictedConfidential', '==', false), limit(300));
+  } else {
+    docsQuery = query(docsRef, limit(400));
+  }
+
+  const dispRef = collection(db, 'dispositions');
+  const dispQuery =
+    user.role === 'super_admin' || user.role === 'admin_persuratan' || user.role === 'pimpinan'
+      ? query(dispRef, orderBy('createdAt', 'desc'), limit(200))
+      : query(dispRef, where('toUid', '==', user.uid), limit(150));
+
+  const auditQuery =
+    user.role === 'super_admin' || user.role === 'admin_persuratan' || user.role === 'pimpinan'
+      ? query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(200))
+      : query(collection(db, 'audit_logs'), where('actorUid', '==', user.uid), limit(100));
+
+  const [
+    settingsSnap,
+    orgsSnap,
+    unitsSnap,
+    typesSnap,
+    codesSnap,
+    formatsSnap,
+    numHistSnap,
+    dirSnap,
+    archivesSnap,
+    docsSnap,
+    dispSnap,
+    auditSnap,
+    backupSnap,
+    usersSnap,
+  ] = await Promise.all([
+    safeGet(getDoc(doc(db, 'system_settings', 'main')), OperationType.GET, 'system_settings/main'),
+    safeGet(getDocs(query(collection(db, 'organizations'), limit(50))), OperationType.LIST, 'organizations'),
+    safeGet(getDocs(query(collection(db, 'organizational_units'), limit(100))), OperationType.LIST, 'organizational_units'),
+    safeGet(getDocs(query(collection(db, 'letter_types'), limit(100))), OperationType.LIST, 'letter_types'),
+    safeGet(getDocs(query(collection(db, 'classification_codes'), limit(100))), OperationType.LIST, 'classification_codes'),
+    safeGet(getDocs(query(collection(db, 'numbering_formats'), limit(30))), OperationType.LIST, 'numbering_formats'),
+    safeGet(getDocs(query(collection(db, 'numbering_history'), orderBy('createdAt', 'desc'), limit(200))), OperationType.LIST, 'numbering_history'),
+    safeGet(getDocs(query(collection(db, 'user_directory'), limit(200))), OperationType.LIST, 'user_directory'),
+    archivesQuery ? safeGet(getDocs(archivesQuery), OperationType.LIST, 'archives') : Promise.resolve(null),
+    docsQuery ? safeGet(getDocs(docsQuery), OperationType.LIST, 'archive_documents') : Promise.resolve(null),
+    safeGet(getDocs(dispQuery), OperationType.LIST, 'dispositions'),
+    safeGet(getDocs(auditQuery), OperationType.LIST, 'audit_logs'),
+    user.role === 'super_admin' || user.role === 'admin_persuratan'
+      ? safeGet(getDocs(query(collection(db, 'backup_history'), orderBy('createdAt', 'desc'), limit(50))), OperationType.LIST, 'backup_history')
+      : Promise.resolve(null),
+    user.role === 'super_admin'
+      ? safeGet(getDocs(query(collection(db, 'users'), limit(200))), OperationType.LIST, 'users')
+      : Promise.resolve(null),
+  ]);
+
+  return {
+    settings: settingsSnap.exists() ? (settingsSnap.data() as SystemSettings) : null,
+    organizations: orgsSnap.docs.map((d) => d.data() as Organization),
+    units: unitsSnap.docs.map((d) => d.data() as OrganizationalUnit),
+    letterTypes: typesSnap.docs.map((d) => d.data() as LetterType),
+    classifications: codesSnap.docs.map((d) => d.data() as ClassificationCode),
+    numberingFormats: formatsSnap.docs.map((d) => d.data() as NumberingFormat),
+    numberingHistory: numHistSnap.docs.map((d) => d.data() as NumberingHistoryEntry),
+    userDirectory: dirSnap.docs.map((d) => d.data() as UserDirectoryEntry),
+    archives: archivesSnap ? archivesSnap.docs.map((d) => d.data() as ArchiveRecord) : [],
+    documents: docsSnap ? docsSnap.docs.map((d) => d.data() as ArchiveDocument) : [],
+    dispositions: dispSnap.docs.map((d) => d.data() as Disposition),
+    auditLogs: auditSnap.docs.map((d) => d.data() as AuditLogEntry),
+    backupHistory: backupSnap ? backupSnap.docs.map((d) => d.data() as BackupHistoryEntry) : [],
+    users: usersSnap ? usersSnap.docs.map((d) => d.data() as UserAccount) : [],
+  };
 }
 
 export async function issueAutomaticLetterNumber(params: {

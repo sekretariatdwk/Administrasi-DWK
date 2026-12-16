@@ -478,7 +478,7 @@ service cloud.firestore {
     // 2. Non-PII User Directory
     match /user_directory/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isActiveUser());
-      allow list: if isActiveUser() && existing().status in ['active', 'pending', 'disabled'];
+      allow list: if isActiveUser();
       allow create: if isValidId(userId)
         && isSignedIn()
         && isValidUserDirectory(incoming())
@@ -514,7 +514,7 @@ service cloud.firestore {
     // 3. Organizations
     match /organizations/{orgId} {
       allow get: if isValidId(orgId) && isActiveUser();
-      allow list: if isActiveUser() && existing().isActive in [true, false];
+      allow list: if isActiveUser();
       allow create: if isValidId(orgId)
         && isSuperAdmin()
         && isValidOrganization(incoming())
@@ -533,7 +533,7 @@ service cloud.firestore {
     // 4. Organizational Units
     match /organizational_units/{unitId} {
       allow get: if isValidId(unitId) && isActiveUser();
-      allow list: if isActiveUser() && existing().isActive in [true, false];
+      allow list: if isActiveUser();
       allow create: if isValidId(unitId)
         && isAdminPersuratan()
         && isValidUnit(incoming())
@@ -552,7 +552,7 @@ service cloud.firestore {
     // 5. Letter Types
     match /letter_types/{typeId} {
       allow get: if isValidId(typeId) && isActiveUser();
-      allow list: if isActiveUser() && existing().isActive in [true, false];
+      allow list: if isActiveUser();
       allow create: if isValidId(typeId)
         && isAdminPersuratan()
         && isValidLetterType(incoming())
@@ -571,7 +571,7 @@ service cloud.firestore {
     // 6. Classification Codes
     match /classification_codes/{codeId} {
       allow get: if isValidId(codeId) && isActiveUser();
-      allow list: if isActiveUser() && existing().isActive in [true, false];
+      allow list: if isActiveUser();
       allow create: if isValidId(codeId)
         && isAdminPersuratan()
         && isValidClassificationCode(incoming())
@@ -590,7 +590,7 @@ service cloud.firestore {
     // 7. Numbering Formats
     match /numbering_formats/{formatId} {
       allow get: if isValidId(formatId) && isActiveUser();
-      allow list: if isActiveUser() && existing().isActive in [true, false];
+      allow list: if isActiveUser();
       allow create, update: if isValidId(formatId)
         && isAdminPersuratan()
         && isValidNumberingFormat(incoming())
@@ -602,7 +602,7 @@ service cloud.firestore {
     // 8. Numbering Sequences
     match /numbering_sequences/{seqId} {
       allow get: if isValidId(seqId) && isOperatorOrAbove();
-      allow list: if isOperatorOrAbove() && existing().lastNumber >= 0;
+      allow list: if isOperatorOrAbove();
       allow create: if isValidId(seqId)
         && isOperatorOrAbove()
         && isValidNumberingSequence(incoming())
@@ -622,7 +622,7 @@ service cloud.firestore {
     // 9. Numbering History
     match /numbering_history/{entryId} {
       allow get: if isValidId(entryId) && isActiveUser();
-      allow list: if isActiveUser() && existing().status in ['terbit', 'reservasi', 'batal'];
+      allow list: if isActiveUser();
       allow create: if isValidId(entryId)
         && isOperatorOrAbove()
         && isValidNumberingHistory(incoming())
@@ -655,9 +655,23 @@ service cloud.firestore {
         && isActiveUser()
         && hasUnitAccess(existing().unitId)
         && canReadConfidential(existing());
-      allow list: if isActiveUser()
-        && hasUnitAccess(existing().unitId)
-        && canReadConfidential(existing());
+      allow list: if isAdminPersuratan()
+        || isPimpinan()
+        || (
+          isActiveUser()
+          && userRole() == 'operator'
+          && existing().isRestrictedConfidential == false
+        )
+        || (
+          isActiveUser()
+          && userRole() == 'viewer'
+          && hasUserDoc()
+          && existing().isRestrictedConfidential == false
+          && (
+            ('unitId' in currentUserData() && existing().unitId == currentUserData().unitId)
+            || ('allowedUnitIds' in currentUserData() && currentUserData().allowedUnitIds is list && existing().unitId in currentUserData().allowedUnitIds)
+          )
+        );
       allow create: if isValidId(archiveId)
         && isOperatorOrAbove()
         && isValidArchiveRecord(incoming())
@@ -712,9 +726,23 @@ service cloud.firestore {
         && isActiveUser()
         && hasUnitAccess(existing().unitId)
         && canReadDocumentConfidential(existing());
-      allow list: if isActiveUser()
-        && hasUnitAccess(existing().unitId)
-        && canReadDocumentConfidential(existing());
+      allow list: if isAdminPersuratan()
+        || isPimpinan()
+        || (
+          isActiveUser()
+          && userRole() == 'operator'
+          && existing().isRestrictedConfidential == false
+        )
+        || (
+          isActiveUser()
+          && userRole() == 'viewer'
+          && hasUserDoc()
+          && existing().isRestrictedConfidential == false
+          && (
+            ('unitId' in currentUserData() && existing().unitId == currentUserData().unitId)
+            || ('allowedUnitIds' in currentUserData() && currentUserData().allowedUnitIds is list && existing().unitId in currentUserData().allowedUnitIds)
+          )
+        );
       allow create: if isValidId(docId)
         && isOperatorOrAbove()
         && isValidArchiveDocument(incoming())
@@ -737,9 +765,23 @@ service cloud.firestore {
         && isActiveUser()
         && hasUnitAccess(existing().unitId)
         && canReadDocumentConfidential(existing());
-      allow list: if isActiveUser()
-        && hasUnitAccess(existing().unitId)
-        && canReadDocumentConfidential(existing());
+      allow list: if isAdminPersuratan()
+        || isPimpinan()
+        || (
+          isActiveUser()
+          && userRole() == 'operator'
+          && existing().isRestrictedConfidential == false
+        )
+        || (
+          isActiveUser()
+          && userRole() == 'viewer'
+          && hasUserDoc()
+          && existing().isRestrictedConfidential == false
+          && (
+            ('unitId' in currentUserData() && existing().unitId == currentUserData().unitId)
+            || ('allowedUnitIds' in currentUserData() && currentUserData().allowedUnitIds is list && existing().unitId in currentUserData().allowedUnitIds)
+          )
+        );
       allow create: if isValidId(versionId)
         && isOperatorOrAbove()
         && isValidDocumentVersion(incoming())
@@ -761,13 +803,11 @@ service cloud.firestore {
           || existing().fromUid == request.auth.uid
           || hasUnitAccess(existing().toUnitId)
         );
-      allow list: if isActiveUser()
-        && (
-          isAdminPersuratan()
-          || isPimpinan()
-          || existing().toUid == request.auth.uid
-          || existing().fromUid == request.auth.uid
-          || (hasUserDoc() && 'unitId' in currentUserData() && existing().toUnitId == currentUserData().unitId)
+      allow list: if isAdminPersuratan()
+        || isPimpinan()
+        || (
+          isActiveUser()
+          && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid)
         );
       allow create: if isValidId(dispId)
         && (isAdminPersuratan() || isPimpinan() || userRole() == 'operator')
@@ -816,7 +856,7 @@ service cloud.firestore {
     // 15. Backup History
     match /backup_history/{backupId} {
       allow get: if isValidId(backupId) && isAdminPersuratan();
-      allow list: if isAdminPersuratan() && existing().status in ['berhasil', 'gagal'];
+      allow list: if isAdminPersuratan();
       allow create: if isValidId(backupId)
         && isSuperAdmin()
         && isValidBackupHistory(incoming())
@@ -829,7 +869,7 @@ service cloud.firestore {
     // 16. System Settings
     match /system_settings/{settingId} {
       allow get: if isValidId(settingId) && isSignedIn();
-      allow list: if isActiveUser() && existing().aiEnabled in [true, false];
+      allow list: if isActiveUser();
       allow create, update: if isValidId(settingId)
         && isSuperAdmin()
         && isValidSystemSettings(incoming())

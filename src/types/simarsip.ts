@@ -367,5 +367,5 @@ export const DISPOSITION_STATUS_LABELS: Record<Disposition['status'], string> = 
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'adarullughahwalkaromah@gmail.com';
 export const DEFAULT_INSTITUTION_NAME = 'Pondok Pesantren Darul Lughah Wal Karomah';
-export const DEFAULT_INSTITUTION_SHORT = 'PP.DLWK';
-export const DEFAULT_INSTITUTION_LOGO = '/src/assets/images/simarsip_crest_logo_1797401006361.jpg';
+export const DEFAULT_INSTITUTION_SHORT = 'PP DWK';
+export const DEFAULT_INSTITUTION_LOGO = '/assets/aistudio/logo_890120b2.png';
