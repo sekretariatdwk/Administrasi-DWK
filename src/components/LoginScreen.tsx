@@ -31,7 +31,12 @@ export function LoginScreen({
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal masuk dengan Google.';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'domain-anda';
+        setErrorMsg(
+          `Domain "${host}" belum diizinkan di Firebase Authentication. Buka Firebase Console > Authentication > Settings > Authorized domains, lalu tambahkan "${host}".`
+        );
+      } else if (!msg.includes('popup-closed-by-user')) {
         setErrorMsg(msg);
       }
     } finally {
@@ -112,7 +117,7 @@ export function LoginScreen({
             </div>
           )}
           <div>
-            <p className="text-base font-bold tracking-tight">SIMARSIP</p>
+            <p className="text-base font-bold tracking-tight">SI ARSIP</p>
             <p className="text-xs text-emerald-200/85">{institutionName}</p>
           </div>
         </div>
