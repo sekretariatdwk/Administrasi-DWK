@@ -22,6 +22,16 @@ export interface UploadedVaultResult {
   } | null;
 }
 
+export interface UploadApiError extends Error {
+  code?: 'UPLOAD_BACKEND_MISSING' | 'PAYLOAD_TOO_LARGE' | 'INVALID_RESPONSE';
+}
+
+function makeUploadError(message: string, code?: UploadApiError['code']): UploadApiError {
+  const err = new Error(message) as UploadApiError;
+  if (code) err.code = code;
+  return err;
+}
+
 export function uploadVaultFile(
   file: File,
   onProgress?: (percent: number) => void
@@ -43,25 +53,69 @@ export function uploadVaultFile(
       };
 
       xhr.onload = () => {
+        const contentType = (xhr.getResponseHeader('content-type') || '').toLowerCase();
+        const rawText = (xhr.responseText || '').trim();
+        const looksLikeHtml =
+          contentType.includes('text/html') ||
+          rawText.startsWith('<!doctype') ||
+          rawText.startsWith('<!DOCTYPE') ||
+          rawText.startsWith('<html');
+
+        if (xhr.status === 413) {
+          reject(
+            makeUploadError(
+              'Ukuran file melebihi batas unggahan server (maks. 20 MB).',
+              'PAYLOAD_TOO_LARGE'
+            )
+          );
+          return;
+        }
+
+        if (xhr.status === 404 || xhr.status === 405 || looksLikeHtml) {
+          reject(
+            makeUploadError(
+              'Server penyimpanan file (/api/files/upload) tidak tersedia pada hosting ini. Jika aplikasi dipasang di Vercel sebagai situs statis, unggahan file membutuhkan server Node.js (Express). Anda tetap dapat menyimpan & mengajukan surat tanpa lampiran file terlebih dahulu.',
+              'UPLOAD_BACKEND_MISSING'
+            )
+          );
+          return;
+        }
+
         try {
-          const parsed = JSON.parse(xhr.responseText || '{}');
+          const parsed = JSON.parse(rawText || '{}');
           if (xhr.status >= 200 && xhr.status < 300) {
+            if (!parsed || typeof parsed.fileId !== 'string') {
+              reject(
+                makeUploadError(
+                  `Server mengembalikan data tidak lengkap saat mengunggah file (HTTP ${xhr.status}).`,
+                  'INVALID_RESPONSE'
+                )
+              );
+              return;
+            }
             resolve(parsed as UploadedVaultResult);
           } else {
-            reject(new Error(parsed.error || `Gagal mengunggah file (${xhr.status}).`));
+            reject(
+              makeUploadError(parsed.error || `Gagal mengunggah file (HTTP ${xhr.status}).`)
+            );
           }
         } catch {
-          reject(new Error('Respons server tidak valid saat mengunggah file.'));
+          reject(
+            makeUploadError(
+              `Respons server tidak berbentuk JSON (HTTP ${xhr.status}). Pastikan server unggah file aktif.`,
+              'INVALID_RESPONSE'
+            )
+          );
         }
       };
 
       xhr.onerror = () => {
-        reject(new Error('Koneksi jaringan terputus saat mengunggah dokumen.'));
+        reject(makeUploadError('Koneksi jaringan terputus saat mengunggah dokumen.'));
       };
 
       xhr.send(formData);
     } catch (err) {
-      reject(err instanceof Error ? err : new Error('Gagal memulai unggahan.'));
+      reject(err instanceof Error ? err : makeUploadError('Gagal memulai unggahan.'));
     }
   });
 }

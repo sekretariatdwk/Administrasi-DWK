@@ -51,6 +51,7 @@ import {
   sendWhatsAppSubmissionNotifications,
   uploadVaultFile,
   type AiExtractedLetter,
+  type UploadApiError,
   type UploadedVaultResult,
   type WaNotificationResponse,
 } from '../../lib/apiClient';
@@ -285,6 +286,10 @@ export function LetterFormModal({
   const [submitPurpose, setSubmitPurpose] = useState('');
   const [submitRecipientWa, setSubmitRecipientWa] = useState('');
   const [submitSenderWa, setSubmitSenderWa] = useState(user.phone || '');
+  const [uploadErrorState, setUploadErrorState] = useState<{
+    message: string;
+    backendMissing: boolean;
+  } | null>(null);
 
   const canUseAi = Boolean(settings?.aiEnabled && aiAvailable);
 
@@ -364,6 +369,7 @@ export function LetterFormModal({
     setSubmitRecipientWa(ppDwk?.whatsapp || '');
     setSubmitSenderWa(user.phone || '');
     setSubmitPurpose('');
+    setUploadErrorState(null);
     // Reset only when modal opens or switches record/direction to avoid wiping state mid-upload
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingRecord?.id, initialDirection]);
@@ -606,9 +612,9 @@ export function LetterFormModal({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isEdit && queuedFiles.length === 0 && !subject.trim()) {
+  const executeSubmit = async (skipQueuedFiles = false) => {
+    const filesToUpload = skipQueuedFiles ? [] : queuedFiles;
+    if (!isEdit && filesToUpload.length === 0 && !subject.trim() && !skipQueuedFiles) {
       showToast('Unggah minimal 1 dokumen surat atau isi perihal secara manual.', 'error');
       return;
     }
@@ -644,10 +650,37 @@ export function LetterFormModal({
     }
 
     setSaving(true);
+    setUploadErrorState(null);
     const uploadedRollbacks: UploadedVaultResult[] = [];
 
     try {
-      // Auto-resolve letter number so user never gets blocked by an empty number field
+      // 1. Upload queued files FIRST so failed uploads never burn automatic letter sequence numbers
+      const uploadedDocs: Array<{ item: QueuedFile; result: UploadedVaultResult }> = [];
+      for (const qf of filesToUpload) {
+        setQueuedFiles((prev) =>
+          prev.map((x) => (x.id === qf.id ? { ...x, status: 'uploading', progress: 10 } : x))
+        );
+        const res = await uploadVaultFile(qf.file, (pct) => {
+          setQueuedFiles((prev) =>
+            prev.map((x) => (x.id === qf.id ? { ...x, progress: pct } : x))
+          );
+        });
+        uploadedRollbacks.push(res);
+        uploadedDocs.push({ item: qf, result: res });
+        setQueuedFiles((prev) =>
+          prev.map((x) =>
+            x.id === qf.id ? { ...x, status: 'done', progress: 100, uploaded: res } : x
+          )
+        );
+        if (res.duplicateMatch) {
+          showToast(
+            `Peringatan: File "${qf.file.name}" memiliki checksum identik dengan "${res.duplicateMatch.originalName}".`,
+            'info'
+          );
+        }
+      }
+
+      // 2. Auto-resolve letter number after upload succeeds
       let finalLetterNumber = letterNumber.trim();
       if (!finalLetterNumber) {
         if (direction === 'outgoing' && numberingFormats.length > 0) {
@@ -689,32 +722,6 @@ export function LetterFormModal({
         const totalYears = (selectedClass.activeYears || 0) + (selectedClass.inactiveYears || 0);
         if (totalYears > 0) {
           retentionUntil = `${year + totalYears}-${String(month).padStart(2, '0')}-31`;
-        }
-      }
-
-      // 1. Upload queued files to private vault
-      const uploadedDocs: Array<{ item: QueuedFile; result: UploadedVaultResult }> = [];
-      for (const qf of queuedFiles) {
-        setQueuedFiles((prev) =>
-          prev.map((x) => (x.id === qf.id ? { ...x, status: 'uploading', progress: 10 } : x))
-        );
-        const res = await uploadVaultFile(qf.file, (pct) => {
-          setQueuedFiles((prev) =>
-            prev.map((x) => (x.id === qf.id ? { ...x, progress: pct } : x))
-          );
-        });
-        uploadedRollbacks.push(res);
-        uploadedDocs.push({ item: qf, result: res });
-        setQueuedFiles((prev) =>
-          prev.map((x) =>
-            x.id === qf.id ? { ...x, status: 'done', progress: 100, uploaded: res } : x
-          )
-        );
-        if (res.duplicateMatch) {
-          showToast(
-            `Peringatan: File "${qf.file.name}" memiliki checksum identik dengan "${res.duplicateMatch.originalName}".`,
-            'info'
-          );
         }
       }
 
@@ -894,10 +901,28 @@ export function LetterFormModal({
       for (const up of uploadedRollbacks) {
         await deleteVaultFile(up.fileId, up.accessKey).catch(() => {});
       }
-      showToast(err instanceof Error ? err.message : 'Gagal menyimpan data surat.', 'error');
+      const uploadErr = err as UploadApiError;
+      const message =
+        uploadErr instanceof Error ? uploadErr.message : 'Gagal menyimpan data surat.';
+      if (
+        uploadErr?.code === 'UPLOAD_BACKEND_MISSING' ||
+        uploadErr?.code === 'PAYLOAD_TOO_LARGE' ||
+        uploadErr?.code === 'INVALID_RESPONSE'
+      ) {
+        setUploadErrorState({
+          message,
+          backendMissing: uploadErr.code === 'UPLOAD_BACKEND_MISSING',
+        });
+      }
+      showToast(message, 'error');
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void executeSubmit(false);
   };
 
   if (!open) return null;
@@ -1703,6 +1728,36 @@ export function LetterFormModal({
                       className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
                     />
                   </div>
+                </div>
+              )}
+            </div>
+          )}
+          {/* Inline Upload Error Banner with Safe Fallback */}
+          {uploadErrorState && (
+            <div className="p-3.5 rounded-xl border border-red-200 dark:border-red-900 bg-red-50/80 dark:bg-red-950/40 text-red-900 dark:text-red-200 text-xs space-y-2.5">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                <p className="leading-relaxed">{uploadErrorState.message}</p>
+              </div>
+              {uploadErrorState.backendMissing && !isEdit && (
+                <div className="flex flex-wrap gap-2 pl-6">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void executeSubmit(true)}
+                    className="px-3 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {submitNow
+                      ? 'Simpan & Ajukan Tanpa File Lampiran'
+                      : 'Simpan Data Surat Tanpa File Lampiran'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUploadErrorState(null)}
+                    className="px-3 py-1.5 font-medium text-red-800 dark:text-red-200 bg-white/80 dark:bg-slate-900 border border-red-200 dark:border-red-800 rounded-lg cursor-pointer"
+                  >
+                    Tutup
+                  </button>
                 </div>
               )}
             </div>

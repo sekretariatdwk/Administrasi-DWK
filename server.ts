@@ -50,6 +50,17 @@ const ALLOWED_EXTENSIONS = new Set([
   '.png',
 ]);
 
+const EXTENSION_TO_MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+};
+
 const MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
 
 interface VaultMeta {
@@ -181,9 +192,14 @@ async function startServer() {
             error: `Format file (${ext || 'tidak dikenal'}) tidak didukung. Gunakan PDF, DOC, DOCX, XLS, XLSX, JPG, atau PNG.`,
           });
         }
-        if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
+        const rawMime = String(file.mimetype || '').toLowerCase();
+        const resolvedMime =
+          rawMime && rawMime !== 'application/octet-stream' && ALLOWED_MIME_TYPES.has(rawMime)
+            ? rawMime
+            : EXTENSION_TO_MIME[ext] || '';
+        if (!resolvedMime || !ALLOWED_MIME_TYPES.has(resolvedMime)) {
           return res.status(400).json({
-            error: `Tipe MIME (${file.mimetype}) tidak diizinkan untuk pengarsipan.`,
+            error: `Tipe MIME (${file.mimetype || 'kosong'}) tidak diizinkan untuk pengarsipan.`,
           });
         }
         if (file.size <= 0 || file.size > MAX_FILE_BYTES) {
@@ -198,13 +214,14 @@ async function startServer() {
         const accessKey = crypto.randomBytes(24).toString('hex');
         const accessKeyHash = sha256Hex(accessKey);
 
+        fs.mkdirSync(VAULT_DIR, { recursive: true });
         const binPath = resolveSafeVaultPath(`${fileId}.bin`);
         const metaPath = resolveSafeVaultPath(`${fileId}.meta.json`);
 
         const meta: VaultMeta = {
           fileId,
           originalName: sanitizeFilename(file.originalname),
-          mimeType: file.mimetype === 'image/jpg' ? 'image/jpeg' : file.mimetype,
+          mimeType: resolvedMime === 'image/jpg' ? 'image/jpeg' : resolvedMime,
           sizeBytes: file.size,
           sha256,
           accessKeyHash,
@@ -776,6 +793,30 @@ async function startServer() {
       }
     }
   );
+
+  // Return JSON 404 for unknown /api/* routes instead of HTML fallback
+  app.all('/api/*', (_req, res) => {
+    return res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
+  // JSON error handler for Multer & API errors (prevents HTML error pages on upload failures)
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (!req.path.startsWith('/api/')) {
+      return next(err);
+    }
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({
+          error: 'Ukuran file terlalu besar. Maksimal 20 MB per dokumen.',
+        });
+      }
+      return res.status(400).json({
+        error: `Gagal memproses file unggahan: ${err.message}`,
+      });
+    }
+    const msg = err instanceof Error ? err.message : 'Terjadi kesalahan pada server API.';
+    return res.status(500).json({ error: msg });
+  });
 
   // Vite middleware for dev, static dist for production
   if (process.env.NODE_ENV !== 'production') {
