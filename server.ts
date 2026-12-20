@@ -181,7 +181,7 @@ async function startServer() {
     try {
       const parsed = new URL(rawUrl);
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-      return { url: rawUrl.replace(/\/+$/, ''), serviceKey, bucket: bucket || 'simarsip-files' };
+      return { url: parsed.origin, serviceKey, bucket: bucket || 'simarsip-files' };
     } catch {
       return null;
     }

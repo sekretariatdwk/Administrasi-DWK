@@ -50,7 +50,7 @@ function getClientConfig(): { url: string; anonKey: string; bucket: string } | n
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    const cleanUrl = rawUrl.replace(/\/+$/, '');
+    const cleanUrl = parsed.origin;
     const safeBucket = rawBucket.replace(/[^a-zA-Z0-9._-]/g, '') || DEFAULT_BUCKET;
     return { url: cleanUrl, anonKey: rawKey, bucket: safeBucket };
   } catch {
@@ -134,8 +134,11 @@ function parseSupabaseError(rawText: string, status: number, fallback: string): 
     msg = (rawText || '').slice(0, 180);
   }
   const lower = msg.toLowerCase();
-  if (status === 404 || lower.includes('bucket not found')) {
-    return `Bucket Supabase "${getSupabaseBucketName()}" belum ditemukan. Buat bucket tersebut terlebih dahulu di menu Storage Supabase.`;
+  if (lower.includes('bucket not found')) {
+    return `Bucket Supabase "${getSupabaseBucketName()}" tidak dapat diakses (pesan: ${msg}). Pastikan kebijakan simarsip_read_bucket pada storage.buckets sudah aktif dan nama VITE_SUPABASE_BUCKET di Vercel tepat.`;
+  }
+  if (status === 404) {
+    return `Endpoint Supabase Storage tidak ditemukan (HTTP 404${msg ? `: ${msg}` : ''}). Pastikan VITE_SUPABASE_URL hanya berupa domain utama (contoh: https://xxxxx.supabase.co tanpa /rest/v1).`;
   }
   if (
     status === 401 ||
@@ -144,7 +147,7 @@ function parseSupabaseError(rawText: string, status: number, fallback: string): 
     lower.includes('violates') ||
     lower.includes('unauthorized')
   ) {
-    return 'Akses unggah Supabase ditolak oleh kebijakan RLS (Storage Policy). Jalankan skrip supabase/storage_setup.sql di SQL Editor Supabase.';
+    return `Akses unggah Supabase ditolak oleh kebijakan RLS (${status}${msg ? `: ${msg}` : ''}). Jalankan skrip supabase/storage_setup.sql di SQL Editor Supabase.`;
   }
   if (status === 413 || lower.includes('payload too large') || lower.includes('maximum allowed size')) {
     return 'Ukuran file melebihi batas unggahan bucket Supabase (maks. 20 MB).';
