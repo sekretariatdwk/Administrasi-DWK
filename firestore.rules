@@ -13,13 +13,22 @@ service cloud.firestore {
     function incoming() { return request.resource.data; }
     function existing() { return resource.data; }
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null && (
+        request.auth.token.email_verified == true
+        || (
+          'email' in request.auth.token
+          && request.auth.token.email is string
+          && request.auth.token.email.matches('^[a-z0-9._-]+@satker\\.ppdwk\\.internal$')
+        )
+      );
     }
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
     function isBootstrapAdmin() {
-      return isSignedIn() && request.auth.token.email == 'adarullughahwalkaromah@gmail.com';
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'adarullughahwalkaromah@gmail.com';
     }
     function userDocPath(uid) {
       return /databases/$(database)/documents/users/$(uid);

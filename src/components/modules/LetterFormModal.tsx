@@ -284,7 +284,9 @@ export function LetterFormModal({
   const [submitNow, setSubmitNow] = useState(false);
   const [submitTargetUnitId, setSubmitTargetUnitId] = useState('');
   const [submitPurpose, setSubmitPurpose] = useState('');
+  const [submitRecipientName, setSubmitRecipientName] = useState('');
   const [submitRecipientWa, setSubmitRecipientWa] = useState('');
+  const [submitSenderName, setSubmitSenderName] = useState(user.displayName || '');
   const [submitSenderWa, setSubmitSenderWa] = useState(user.phone || '');
   const [uploadErrorState, setUploadErrorState] = useState<{
     message: string;
@@ -365,9 +367,12 @@ export function LetterFormModal({
     const ppDwk =
       activeUnits.find((u) => u.id === 'unit_pp_dwk' || u.code.toUpperCase() === 'PP.DWK') ||
       activeUnits[0];
+    const senderUnitObj = units.find((u) => u.id === user.unitId);
     setSubmitTargetUnitId(ppDwk?.id || '');
+    setSubmitRecipientName(ppDwk?.headName || (ppDwk ? `Kepala ${ppDwk.name}` : ''));
     setSubmitRecipientWa(ppDwk?.whatsapp || '');
-    setSubmitSenderWa(user.phone || '');
+    setSubmitSenderName(user.displayName || senderUnitObj?.headName || '');
+    setSubmitSenderWa(user.phone || senderUnitObj?.whatsapp || '');
     setSubmitPurpose('');
     setUploadErrorState(null);
     // Reset only when modal opens or switches record/direction to avoid wiping state mid-upload
@@ -848,18 +853,26 @@ export function LetterFormModal({
         if (targetUnitObj) {
           const finalPurpose =
             submitPurpose.trim() || `Pengajuan surat: ${finalSubject}`;
+          const senderUnitObj = units.find((u) => u.id === user.unitId);
+          const senderUnitLabel = senderUnitObj
+            ? `${senderUnitObj.name} (${senderUnitObj.code})`
+            : user.unitName || 'Internal PP DWK';
+          const recipientNameFinal =
+            submitRecipientName.trim() ||
+            targetUnitObj.headName ||
+            `Kepala ${targetUnitObj.name}`;
+          const senderNameFinal =
+            submitSenderName.trim() || user.displayName || senderUnitObj?.headName || 'Pengirim';
+          const recipientUnitLabel = `${targetUnitObj.name} (${targetUnitObj.code})`;
+
           await submitLetterToSatker({
             sender: user,
             archive: targetArchiveRecord,
             targetUnit: targetUnitObj,
             purpose: finalPurpose,
+            senderName: senderNameFinal,
+            recipientName: recipientNameFinal,
           });
-          const senderUnitObj = units.find((u) => u.id === user.unitId);
-          const senderUnitLabel = senderUnitObj
-            ? `${senderUnitObj.name} (${senderUnitObj.code})`
-            : user.unitName || 'Internal PP DWK';
-          const recipientName = `Kepala ${targetUnitObj.name}`;
-          const recipientUnitLabel = `${targetUnitObj.name} (${targetUnitObj.code})`;
           const archiveLink = `${window.location.origin}/?archive=${encodeURIComponent(archiveId)}`;
 
           const waResult = await sendWhatsAppSubmissionNotifications({
@@ -867,10 +880,10 @@ export function LetterFormModal({
             letterNumber: finalLetterNumber,
             subject: finalSubject,
             purpose: finalPurpose,
-            senderName: user.displayName,
+            senderName: senderNameFinal,
             senderUnit: senderUnitLabel,
-            senderPhone: submitSenderWa.trim(),
-            recipientName,
+            senderPhone: submitSenderWa.trim() || senderUnitObj?.whatsapp || '',
+            recipientName: recipientNameFinal,
             recipientUnit: recipientUnitLabel,
             recipientPhone: submitRecipientWa.trim() || targetUnitObj.whatsapp || '',
             priority: PRIORITY_LABELS[priority] || 'Biasa',
@@ -880,8 +893,8 @@ export function LetterFormModal({
           if (waResult && onSubmittedWithWa) {
             onSubmittedWithWa({
               result: waResult,
-              recipientLabel: `${recipientName} · ${recipientUnitLabel}`,
-              senderLabel: `${user.displayName} · ${senderUnitLabel}`,
+              recipientLabel: `${recipientNameFinal} · ${recipientUnitLabel}`,
+              senderLabel: `${senderNameFinal} · ${senderUnitLabel}`,
             });
           }
         }
@@ -1687,6 +1700,9 @@ export function LetterFormModal({
                         const nextId = e.target.value;
                         setSubmitTargetUnitId(nextId);
                         const found = activeUnits.find((u) => u.id === nextId);
+                        setSubmitRecipientName(
+                          found?.headName || (found ? `Kepala ${found.name}` : '')
+                        );
                         setSubmitRecipientWa(found?.whatsapp || '');
                       }}
                       className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
@@ -1699,7 +1715,21 @@ export function LetterFormModal({
                     </select>
                   </div>
                   <div>
-                    <label className="block font-medium mb-1">No. WA Penerima (otomatis)</label>
+                    <label className="block font-medium mb-1">
+                      Nama Penerima <span className="font-normal text-slate-500">(Satker / manual)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={submitRecipientName}
+                      onChange={(e) => setSubmitRecipientName(e.target.value)}
+                      placeholder="Nama pejabat / kepala Satker"
+                      className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">
+                      No. WA Penerima <span className="font-normal text-slate-500">(Satker / manual)</span>
+                    </label>
                     <input
                       type="text"
                       value={submitRecipientWa}
@@ -1709,7 +1739,21 @@ export function LetterFormModal({
                     />
                   </div>
                   <div>
-                    <label className="block font-medium mb-1">No. WA Pengirim</label>
+                    <label className="block font-medium mb-1">
+                      Nama Pengirim <span className="font-normal text-slate-500">(akun / manual)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={submitSenderName}
+                      onChange={(e) => setSubmitSenderName(e.target.value)}
+                      placeholder="Nama lengkap pengirim"
+                      className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">
+                      No. WA Pengirim <span className="font-normal text-slate-500">(akun / manual)</span>
+                    </label>
                     <input
                       type="text"
                       value={submitSenderWa}

@@ -93,14 +93,30 @@ export function LetterSubmissionView({
   const [savingPhone, setSavingPhone] = useState(false);
 
   // Submission Form State
+  const senderUnitObjDefault = useMemo(
+    () => units.find((u) => u.id === user.unitId) || null,
+    [units, user.unitId]
+  );
   const [archiveId, setArchiveId] = useState(submittableArchives[0]?.id || '');
   const [targetUnitId, setTargetUnitId] = useState(defaultTargetUnit?.id || '');
   const [targetUserUid, setTargetUserUid] = useState('');
+  const [recipientNameInput, setRecipientNameInput] = useState(
+    defaultTargetUnit?.headName ||
+      (defaultTargetUnit ? `Kepala ${defaultTargetUnit.name}` : '')
+  );
   const [recipientPhone, setRecipientPhone] = useState(defaultTargetUnit?.whatsapp || '');
-  const [senderPhone, setSenderPhone] = useState(user.phone || '');
+  const [senderNameInput, setSenderNameInput] = useState(
+    user.displayName || senderUnitObjDefault?.headName || ''
+  );
+  const [senderPhone, setSenderPhone] = useState(
+    user.phone || senderUnitObjDefault?.whatsapp || ''
+  );
+  const [saveContactToUnit, setSaveContactToUnit] = useState(false);
   const [purpose, setPurpose] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const canUpdateSatkerMaster = user.role === 'super_admin' || user.role === 'admin_persuratan';
 
   // Tabs & Follow-up state
   const [tab, setTab] = useState<'incoming' | 'sent'>('incoming');
@@ -123,8 +139,9 @@ export function LetterSubmissionView({
 
   useEffect(() => {
     setMyPhone(user.phone || '');
-    setSenderPhone((prev) => prev || user.phone || '');
-  }, [user.phone]);
+    setSenderPhone((prev) => prev || user.phone || senderUnitObjDefault?.whatsapp || '');
+    setSenderNameInput((prev) => prev || user.displayName || senderUnitObjDefault?.headName || '');
+  }, [user.phone, user.displayName, senderUnitObjDefault]);
 
   useEffect(() => {
     if (!archiveId && submittableArchives[0]?.id) {
@@ -135,6 +152,9 @@ export function LetterSubmissionView({
   useEffect(() => {
     if (!targetUnitId && defaultTargetUnit?.id) {
       setTargetUnitId(defaultTargetUnit.id);
+      setRecipientNameInput(
+        defaultTargetUnit.headName || `Kepala ${defaultTargetUnit.name}`
+      );
       setRecipientPhone(defaultTargetUnit.whatsapp || '');
     }
   }, [targetUnitId, defaultTargetUnit]);
@@ -148,16 +168,28 @@ export function LetterSubmissionView({
     setTargetUnitId(nextUnitId);
     setTargetUserUid('');
     const unitObj = activeUnits.find((u) => u.id === nextUnitId);
-    setRecipientPhone(unitObj?.whatsapp || '');
+    const firstActiveInUnit = userDirectory.find(
+      (u) => u.status === 'active' && u.unitId === nextUnitId
+    );
+    setRecipientNameInput(
+      unitObj?.headName ||
+        firstActiveInUnit?.displayName ||
+        (unitObj ? `Kepala ${unitObj.name}` : '')
+    );
+    setRecipientPhone(unitObj?.whatsapp || firstActiveInUnit?.phone || '');
   };
 
   const handleSelectTargetUser = (nextUid: string) => {
     setTargetUserUid(nextUid);
+    const unitObj = activeUnits.find((u) => u.id === targetUnitId);
     const uObj = usersInTargetUnit.find((u) => u.uid === nextUid);
-    if (uObj?.phone) {
-      setRecipientPhone(uObj.phone);
+    if (uObj) {
+      setRecipientNameInput(uObj.displayName || unitObj?.headName || '');
+      setRecipientPhone(uObj.phone || unitObj?.whatsapp || '');
     } else {
-      const unitObj = activeUnits.find((u) => u.id === targetUnitId);
+      setRecipientNameInput(
+        unitObj?.headName || (unitObj ? `Kepala ${unitObj.name}` : '')
+      );
       setRecipientPhone(unitObj?.whatsapp || '');
     }
   };
@@ -207,11 +239,25 @@ export function LetterSubmissionView({
     const senderUnitLabel = senderUnitObj
       ? `${senderUnitObj.name} (${senderUnitObj.code})`
       : user.unitName || 'Internal PP DWK';
-    const recipientName = targetUser?.displayName || `Kepala ${targetUnit.name}`;
+    const recipientName =
+      recipientNameInput.trim() ||
+      targetUser?.displayName ||
+      targetUnit.headName ||
+      `Kepala ${targetUnit.name}`;
+    const senderNameFinal =
+      senderNameInput.trim() || user.displayName || senderUnitObj?.headName || 'Pengirim';
     const recipientUnitLabel = `${targetUnit.name} (${targetUnit.code})`;
 
     setSubmitting(true);
     try {
+      if (canUpdateSatkerMaster && saveContactToUnit) {
+        await updateDoc(doc(db, 'organizational_units', targetUnit.id), {
+          headName: recipientName.slice(0, 120),
+          whatsapp: recipientPhone.trim().slice(0, 40),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
       await submitLetterToSatker({
         sender: user,
         archive,
@@ -219,6 +265,8 @@ export function LetterSubmissionView({
         targetUser,
         purpose: purpose.trim(),
         dueDate: dueDate || undefined,
+        senderName: senderNameFinal,
+        recipientName,
       });
 
       const archiveLink = `${window.location.origin}/?archive=${encodeURIComponent(archive.id)}`;
@@ -227,7 +275,7 @@ export function LetterSubmissionView({
         letterNumber: archive.letterNumber,
         subject: archive.subject,
         purpose: purpose.trim(),
-        senderName: user.displayName,
+        senderName: senderNameFinal,
         senderUnit: senderUnitLabel,
         senderPhone: senderPhone.trim(),
         recipientName,
@@ -241,11 +289,12 @@ export function LetterSubmissionView({
       setWaModalData({
         result: waResult,
         recipientLabel: `${recipientName} · ${recipientUnitLabel}`,
-        senderLabel: `${user.displayName} · ${senderUnitLabel}`,
+        senderLabel: `${senderNameFinal} · ${senderUnitLabel}`,
       });
       setWaModalOpen(true);
       setPurpose('');
       setDueDate('');
+      setSaveContactToUnit(false);
       setTab('sent');
       await onRefresh();
       showToast(
@@ -491,7 +540,24 @@ export function LetterSubmissionView({
           </div>
 
           <div>
-            <label className="block font-medium mb-1">Nomor WA Penerima (otomatis dari Satker)</label>
+            <label className="block font-medium mb-1">
+              Nama Penerima{' '}
+              <span className="text-[11px] font-normal text-slate-500">(otomatis dari Satker / manual)</span>
+            </label>
+            <input
+              type="text"
+              value={recipientNameInput}
+              onChange={(e) => setRecipientNameInput(e.target.value)}
+              placeholder="Contoh: K. M. Zaini Ali Wafa / Kepala Satker"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block font-medium mb-1">
+              Nomor WA Penerima{' '}
+              <span className="text-[11px] font-normal text-slate-500">(otomatis dari Satker / manual)</span>
+            </label>
             <input
               type="text"
               value={recipientPhone}
@@ -502,7 +568,24 @@ export function LetterSubmissionView({
           </div>
 
           <div>
-            <label className="block font-medium mb-1">Nomor WA Pengirim (untuk bukti notif)</label>
+            <label className="block font-medium mb-1">
+              Nama Pengirim{' '}
+              <span className="text-[11px] font-normal text-slate-500">(dari akun/Satker / manual)</span>
+            </label>
+            <input
+              type="text"
+              value={senderNameInput}
+              onChange={(e) => setSenderNameInput(e.target.value)}
+              placeholder="Nama lengkap pengirim"
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block font-medium mb-1">
+              Nomor WA Pengirim{' '}
+              <span className="text-[11px] font-normal text-slate-500">(untuk bukti notif / manual)</span>
+            </label>
             <input
               type="text"
               value={senderPhone}
@@ -511,6 +594,18 @@ export function LetterSubmissionView({
               className="w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
             />
           </div>
+
+          {canUpdateSatkerMaster && (
+            <label className="md:col-span-2 inline-flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={saveContactToUnit}
+                onChange={(e) => setSaveContactToUnit(e.target.checked)}
+                className="accent-emerald-700"
+              />
+              Simpan nama & nomor WA penerima di atas sebagai data resmi Satker tujuan
+            </label>
+          )}
 
           <div className="md:col-span-2">
             <label className="block font-medium mb-1">Maksud & Tujuan Pengajuan *</label>

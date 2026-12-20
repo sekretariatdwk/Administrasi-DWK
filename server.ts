@@ -134,7 +134,10 @@ async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: Next
   }
   try {
     const decoded = await adminAuth.verifyIdToken(token);
-    if (!decoded.email_verified) {
+    const isSatkerEmail =
+      typeof decoded.email === 'string' &&
+      /^[a-z0-9._-]+@satker\.ppdwk\.internal$/.test(decoded.email.toLowerCase());
+    if (!decoded.email_verified && !isSatkerEmail) {
       return res.status(403).json({ error: 'Email akun belum terverifikasi.' });
     }
     req.firebaseUser = decoded;

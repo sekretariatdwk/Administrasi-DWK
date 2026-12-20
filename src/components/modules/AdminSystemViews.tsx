@@ -10,8 +10,14 @@ import {
   Shield,
   Sparkles,
   Upload,
+  UserPlus,
   Users,
 } from 'lucide-react';
+import {
+  createSatkerAuthAccount,
+  formatSatkerAuthError,
+  isSatkerInternalEmail,
+} from '../../lib/satkerAuth';
 import { db } from '../../lib/firebase';
 import {
   DEFAULT_INSTITUTION_LOGO,
@@ -113,6 +119,21 @@ export function AdminSystemViews({
   const [aiAllowConf, setAiAllowConf] = useState(settings?.aiAllowConfidential ?? false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [syncingRegulation, setSyncingRegulation] = useState(false);
+
+  // Create Satker Login Account form state
+  const [newSatkerUnitId, setNewSatkerUnitId] = useState('');
+  const [newSatkerName, setNewSatkerName] = useState('');
+  const [newSatkerPhone, setNewSatkerPhone] = useState('');
+  const [newSatkerRole, setNewSatkerRole] = useState<UserRole>('operator');
+  const [newSatkerPassword, setNewSatkerPassword] = useState('');
+  const [creatingSatker, setCreatingSatker] = useState(false);
+
+  useEffect(() => {
+    if (!newSatkerUnitId && units.length > 0) {
+      const first = units.find((u) => u.isActive);
+      if (first) setNewSatkerUnitId(first.id);
+    }
+  }, [newSatkerUnitId, units]);
 
   useEffect(() => {
     if (!settings) return;
@@ -348,26 +369,199 @@ export function AdminSystemViews({
     }
   };
 
+  const handleCreateSatkerAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetUnit = units.find((u) => u.id === newSatkerUnitId);
+    if (!targetUnit) {
+      showToast('Pilih Satuan Kerja terlebih dahulu.', 'error');
+      return;
+    }
+    if (!newSatkerPassword || newSatkerPassword.length < 6) {
+      showToast('Kata sandi akun Satker minimal 6 karakter.', 'error');
+      return;
+    }
+    setCreatingSatker(true);
+    try {
+      const { uid, email } = await createSatkerAuthAccount(targetUnit.code, newSatkerPassword);
+      const displayName =
+        newSatkerName.trim() || targetUnit.headName || `Admin ${targetUnit.name}`;
+      const phone = newSatkerPhone.trim() || targetUnit.whatsapp || '';
+
+      await setDoc(doc(db, 'users', uid), {
+        uid,
+        email,
+        displayName: displayName.slice(0, 120),
+        jabatan: `Admin ${targetUnit.code}`.slice(0, 120),
+        phone: phone.slice(0, 40),
+        role: newSatkerRole,
+        status: 'active',
+        unitId: targetUnit.id,
+        unitName: targetUnit.name.slice(0, 160),
+        allowedUnitIds: [targetUnit.id],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'user_directory', uid), {
+        uid,
+        displayName: displayName.slice(0, 120),
+        jabatan: `Admin ${targetUnit.code}`.slice(0, 120),
+        phone: phone.slice(0, 40),
+        role: newSatkerRole,
+        status: 'active',
+        unitId: targetUnit.id,
+        unitName: targetUnit.name.slice(0, 160),
+        updatedAt: serverTimestamp(),
+      });
+
+      await logAudit({
+        actor: user,
+        action: 'BUAT_AKUN_SATKER',
+        entityType: 'users',
+        entityId: uid,
+        summary: `Membuat akun login Satker ${targetUnit.code} — ${targetUnit.name} (${ROLE_LABELS[newSatkerRole]})`,
+      });
+
+      setNewSatkerName('');
+      setNewSatkerPhone('');
+      setNewSatkerPassword('');
+      await onRefresh();
+      showToast(
+        `Akun login Satker ${targetUnit.code} siap digunakan tanpa email!`,
+        'success'
+      );
+    } catch (err) {
+      showToast(formatSatkerAuthError(err), 'error');
+    } finally {
+      setCreatingSatker(false);
+    }
+  };
+
   if (mode === 'manajemen-pengguna') {
+    const activeUnits = units.filter((un) => un.isActive);
     return (
       <div className="space-y-4">
         <div>
           <h2 className="text-lg font-bold flex items-center gap-2">
             <Users className="w-5 h-5 text-emerald-700" />
-            Manajemen Pengguna & Hak Akses (RBAC)
+            Manajemen Pengguna & Akun Satuan Kerja
           </h2>
           <p className="text-xs text-slate-500">
-            Pengguna baru berstatus Menunggu Persetujuan hingga Super Administrator menetapkan peran
-            dan unit kerja.
+            Buat akun login berbasis Satker (tanpa email) agar setiap lembaga cukup memilih Satker
+            dan memasukkan kata sandi.
           </p>
         </div>
+
+        {/* Create Satker Account Card */}
+        <form
+          onSubmit={handleCreateSatkerAccount}
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 text-xs"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold flex items-center gap-2 text-slate-900 dark:text-slate-100">
+                <UserPlus className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                Buat Akun Login Satuan Kerja (Tanpa Email)
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Pastikan provider <strong>Email/Password</strong> sudah diaktifkan sekali di Firebase
+                Console → Authentication → Sign-in method.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-5 gap-3">
+            <div className="md:col-span-2">
+              <label className="block font-medium mb-1">Satuan Kerja *</label>
+              <select
+                required
+                value={newSatkerUnitId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setNewSatkerUnitId(nextId);
+                  const found = activeUnits.find((un) => un.id === nextId);
+                  if (found) {
+                    setNewSatkerName(found.headName || '');
+                    setNewSatkerPhone(found.whatsapp || '');
+                  }
+                }}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                {activeUnits.map((un) => (
+                  <option key={un.id} value={un.id}>
+                    {un.code} — {un.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-medium mb-1">Nama Penanggung Jawab</label>
+              <input
+                type="text"
+                value={newSatkerName}
+                onChange={(e) => setNewSatkerName(e.target.value)}
+                placeholder="Otomatis dari Satker"
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium mb-1">No. WhatsApp</label>
+              <input
+                type="text"
+                value={newSatkerPhone}
+                onChange={(e) => setNewSatkerPhone(e.target.value)}
+                placeholder="0812xxxxxxxx"
+                className="w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium mb-1">Peran</label>
+              <select
+                value={newSatkerRole}
+                onChange={(e) => setNewSatkerRole(e.target.value as UserRole)}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                <option value="operator">{ROLE_LABELS.operator}</option>
+                <option value="pimpinan">{ROLE_LABELS.pimpinan}</option>
+                <option value="admin_persuratan">{ROLE_LABELS.admin_persuratan}</option>
+                <option value="viewer">{ROLE_LABELS.viewer}</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="w-full sm:w-64">
+              <label className="block font-medium mb-1">Kata Sandi Login Satker *</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={newSatkerPassword}
+                onChange={(e) => setNewSatkerPassword(e.target.value)}
+                placeholder="Minimal 6 karakter"
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={creatingSatker || activeUnits.length === 0}
+              className="inline-flex items-center gap-2 px-4 py-2 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              {creatingSatker ? 'Membuat Akun...' : 'Buat Akun Satker'}
+            </button>
+          </div>
+        </form>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 uppercase">
                 <tr>
-                  <th className="py-3 px-4">Nama & Email</th>
+                  <th className="py-3 px-4">Nama & Identitas Akun</th>
                   <th className="py-3 px-3">Peran</th>
                   <th className="py-3 px-3">Satker / Unit Kerja</th>
                   <th className="py-3 px-3">Nomor WhatsApp</th>
@@ -380,7 +574,11 @@ export function AdminSystemViews({
                   <tr key={u.uid}>
                     <td className="py-3 px-4">
                       <p className="font-semibold text-sm">{u.displayName}</p>
-                      <p className="text-slate-500">{u.email}</p>
+                      <p className="text-slate-500">
+                        {isSatkerInternalEmail(u.email)
+                          ? `Login Satker (${u.unitName || u.jabatan || 'Resmi PP DWK'})`
+                          : u.email}
+                      </p>
                     </td>
                     <td className="py-3 px-3">
                       <select

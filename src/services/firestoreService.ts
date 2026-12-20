@@ -1022,11 +1022,18 @@ export async function submitLetterToSatker(params: {
   targetUser?: UserDirectoryEntry | null;
   purpose: string;
   dueDate?: string;
+  senderName?: string;
+  recipientName?: string;
 }): Promise<Disposition> {
-  const { sender, archive, targetUnit, targetUser, purpose, dueDate } = params;
+  const { sender, archive, targetUnit, targetUser, purpose, dueDate, senderName, recipientName } = params;
   const id = generateDocId('sub');
   const toUid = targetUser?.uid || sender.uid;
-  const toName = targetUser?.displayName || `Kepala ${targetUnit.name}`;
+  const toName =
+    (recipientName || '').trim() ||
+    targetUser?.displayName ||
+    targetUnit.headName ||
+    `Kepala ${targetUnit.name}`;
+  const fromName = (senderName || '').trim() || sender.displayName;
 
   const payload = cleanPayload({
     id,
@@ -1034,7 +1041,7 @@ export async function submitLetterToSatker(params: {
     letterNumber: clampStr(archive.letterNumber || '-', 160),
     letterSubject: clampStr(archive.subject || 'Pengajuan Surat', 400),
     fromUid: sender.uid,
-    fromName: clampStr(sender.displayName, 120),
+    fromName: clampStr(fromName, 120),
     toUid,
     toName: clampStr(toName, 120),
     toUnitId: targetUnit.id,
