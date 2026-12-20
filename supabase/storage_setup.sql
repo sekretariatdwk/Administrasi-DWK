@@ -25,9 +25,18 @@ on conflict (id) do update set
   allowed_mime_types = excluded.allowed_mime_types;
 
 -- 2. Hapus kebijakan lama jika sebelumnya pernah dijalankan
+drop policy if exists "simarsip_read_bucket" on storage.buckets;
 drop policy if exists "simarsip_upload_vault" on storage.objects;
 drop policy if exists "simarsip_read_vault" on storage.objects;
 drop policy if exists "simarsip_delete_vault" on storage.objects;
+
+-- 2b. Izinkan akses metadata bucket "simarsip-files" (wajib untuk anon/publishable key
+--     pada bucket privat agar Supabase tidak mengembalikan 404 Bucket not found)
+create policy "simarsip_read_bucket"
+on storage.buckets
+for select
+to anon, authenticated
+using (id = 'simarsip-files');
 
 -- 3. Izinkan unggah file baru hanya ke folder vault/ di bucket simarsip-files
 --    (Path file memakai ID acak + accessKey 192-bit yang disimpan di Firestore)
