@@ -1,4 +1,12 @@
 import { auth } from './firebase';
+import {
+  deleteFileFromSupabase,
+  fetchFileFromSupabase,
+  getSupabaseStorageStats,
+  isSupabaseFileId,
+  isSupabaseStorageConfigured,
+  uploadFileToSupabase,
+} from './supabaseStorage';
 
 async function getBearerToken(): Promise<string> {
   const user = auth.currentUser;
@@ -36,6 +44,10 @@ export function uploadVaultFile(
   file: File,
   onProgress?: (percent: number) => void
 ): Promise<UploadedVaultResult> {
+  if (isSupabaseStorageConfigured()) {
+    return uploadFileToSupabase(file, onProgress);
+  }
+
   return new Promise(async (resolve, reject) => {
     try {
       const token = await getBearerToken();
@@ -74,7 +86,7 @@ export function uploadVaultFile(
         if (xhr.status === 404 || xhr.status === 405 || looksLikeHtml) {
           reject(
             makeUploadError(
-              'Server penyimpanan file (/api/files/upload) tidak tersedia pada hosting ini. Jika aplikasi dipasang di Vercel sebagai situs statis, unggahan file membutuhkan server Node.js (Express). Anda tetap dapat menyimpan & mengajukan surat tanpa lampiran file terlebih dahulu.',
+              'Server penyimpanan file tidak tersedia pada hosting statis ini. Untuk mengaktifkan unggah file di Vercel, tambahkan VITE_SUPABASE_URL dan VITE_SUPABASE_ANON_KEY pada Environment Variables Vercel lalu Redeploy. Anda tetap dapat menyimpan & mengajukan surat tanpa lampiran file terlebih dahulu.',
               'UPLOAD_BACKEND_MISSING'
             )
           );
@@ -102,7 +114,7 @@ export function uploadVaultFile(
         } catch {
           reject(
             makeUploadError(
-              `Respons server tidak berbentuk JSON (HTTP ${xhr.status}). Pastikan server unggah file aktif.`,
+              `Respons server tidak berbentuk JSON (HTTP ${xhr.status}). Pastikan server unggah file atau Supabase Storage sudah aktif.`,
               'INVALID_RESPONSE'
             )
           );
@@ -121,6 +133,9 @@ export function uploadVaultFile(
 }
 
 export async function fetchVaultFileBlob(fileId: string, accessKey: string): Promise<Blob> {
+  if (isSupabaseFileId(fileId) && isSupabaseStorageConfigured()) {
+    return fetchFileFromSupabase(fileId, accessKey);
+  }
   const token = await getBearerToken();
   const res = await fetch(`/api/files/${encodeURIComponent(fileId)}`, {
     headers: {
@@ -136,6 +151,9 @@ export async function fetchVaultFileBlob(fileId: string, accessKey: string): Pro
 }
 
 export async function deleteVaultFile(fileId: string, accessKey: string): Promise<void> {
+  if (isSupabaseFileId(fileId) && isSupabaseStorageConfigured()) {
+    return deleteFileFromSupabase(fileId, accessKey);
+  }
   const token = await getBearerToken();
   const res = await fetch(`/api/files/${encodeURIComponent(fileId)}`, {
     method: 'DELETE',
@@ -155,6 +173,9 @@ export async function getVaultStats(): Promise<{
   totalBytes: number;
   storageProvider: string;
 }> {
+  if (isSupabaseStorageConfigured()) {
+    return getSupabaseStorageStats();
+  }
   const token = await getBearerToken();
   const res = await fetch('/api/files/stats', {
     headers: { Authorization: `Bearer ${token}` },

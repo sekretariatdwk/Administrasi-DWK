@@ -170,17 +170,57 @@ async function startServer() {
   app.set('trust proxy', true);
   app.use(express.json({ limit: '25mb' }));
 
+  function getServerSupabaseConfig(): { url: string; serviceKey: string; bucket: string } | null {
+    const rawUrl = process.env.SUPABASE_URL?.trim() || '';
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+    const bucket = (process.env.SUPABASE_BUCKET?.trim() || 'simarsip-files').replace(
+      /[^a-zA-Z0-9._-]/g,
+      ''
+    );
+    if (!rawUrl || !serviceKey) return null;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+      return { url: rawUrl.replace(/\/+$/, ''), serviceKey, bucket: bucket || 'simarsip-files' };
+    } catch {
+      return null;
+    }
+  }
+
+  function buildServerSupabasePath(fileId: string, accessKey: string): string | null {
+    const match = /^sb_([a-f0-9]{16,64})_([a-z0-9]{2,8})$/.exec(fileId);
+    const cleanKey = String(accessKey || '').trim();
+    if (!match || !/^[a-f0-9]{16,128}$/.test(cleanKey)) return null;
+    return `vault/${fileId}_${cleanKey}.${match[2]}`;
+  }
+
+  function buildServerSupabaseHeaders(
+    serviceKey: string,
+    extra?: Record<string, string>
+  ): Record<string, string> {
+    const headers: Record<string, string> = { apikey: serviceKey, ...(extra || {}) };
+    if (serviceKey.startsWith('eyJ')) {
+      headers.Authorization = `Bearer ${serviceKey}`;
+    }
+    return headers;
+  }
+
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'simarsip-server' });
+    const sb = getServerSupabaseConfig();
+    res.json({
+      status: 'ok',
+      service: 'simarsip-server',
+      storageMode: sb ? 'supabase' : 'local_vault',
+    });
   });
 
-  // Upload a document into the private vault
+  // Upload a document into Supabase Storage (when configured) or the private local vault
   app.post(
     '/api/files/upload',
     requireFirebaseAuth,
     rateLimit(60, 60_000),
     upload.single('file'),
-    (req: AuthedRequest, res: Response) => {
+    async (req: AuthedRequest, res: Response) => {
       try {
         const file = req.file;
         if (!file) {
@@ -206,7 +246,50 @@ async function startServer() {
           return res.status(400).json({ error: 'Ukuran file harus antara 1 byte hingga 20 MB.' });
         }
 
+        const normalizedMime = resolvedMime === 'image/jpg' ? 'image/jpeg' : resolvedMime;
         const sha256 = sha256Hex(file.buffer);
+        const sb = getServerSupabaseConfig();
+
+        if (sb) {
+          const extClean = ext.replace(/^\./, '');
+          const fileId = `sb_${crypto.randomUUID().replace(/-/g, '')}_${extClean}`;
+          const accessKey = crypto.randomBytes(24).toString('hex');
+          const objectPath = buildServerSupabasePath(fileId, accessKey);
+          if (!objectPath) {
+            return res.status(500).json({ error: 'Gagal menyusun path objek Supabase.' });
+          }
+
+          const uploadRes = await fetch(
+            `${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${objectPath}`,
+            {
+              method: 'POST',
+              headers: buildServerSupabaseHeaders(sb.serviceKey, {
+                'Content-Type': normalizedMime,
+                'x-upsert': 'false',
+              }),
+              body: new Uint8Array(file.buffer),
+              signal: AbortSignal.timeout(30_000),
+            }
+          );
+
+          if (!uploadRes.ok) {
+            const errText = await uploadRes.text().catch(() => '');
+            return res.status(502).json({
+              error: `Gagal menyimpan ke Supabase Storage (HTTP ${uploadRes.status}): ${errText.slice(0, 180)}`,
+            });
+          }
+
+          return res.status(201).json({
+            fileId,
+            accessKey,
+            sha256,
+            sizeBytes: file.size,
+            mimeType: normalizedMime,
+            originalName: sanitizeFilename(file.originalname),
+            duplicateMatch: null,
+          });
+        }
+
         const existingMetas = readAllVaultMeta();
         const duplicate = existingMetas.find((m) => m.sha256 === sha256);
 
@@ -221,7 +304,7 @@ async function startServer() {
         const meta: VaultMeta = {
           fileId,
           originalName: sanitizeFilename(file.originalname),
-          mimeType: resolvedMime === 'image/jpg' ? 'image/jpeg' : resolvedMime,
+          mimeType: normalizedMime,
           sizeBytes: file.size,
           sha256,
           accessKeyHash,
@@ -251,12 +334,47 @@ async function startServer() {
   );
 
   // Vault storage summary
-  app.get('/api/files/stats', requireFirebaseAuth, rateLimit(60, 60_000), (_req, res) => {
+  app.get('/api/files/stats', requireFirebaseAuth, rateLimit(60, 60_000), async (_req, res) => {
     try {
+      const sb = getServerSupabaseConfig();
       const metas = readAllVaultMeta();
-      const totalBytes = metas.reduce((acc, item) => acc + (item.sizeBytes || 0), 0);
+      let fileCount = metas.length;
+      let totalBytes = metas.reduce((acc, item) => acc + (item.sizeBytes || 0), 0);
+
+      if (sb) {
+        const listRes = await fetch(
+          `${sb.url}/storage/v1/object/list/${encodeURIComponent(sb.bucket)}`,
+          {
+            method: 'POST',
+            headers: buildServerSupabaseHeaders(sb.serviceKey, {
+              'Content-Type': 'application/json',
+            }),
+            body: JSON.stringify({ prefix: 'vault', limit: 1000, offset: 0 }),
+            signal: AbortSignal.timeout(10_000),
+          }
+        );
+        if (listRes.ok) {
+          const items = (await listRes.json()) as Array<{
+            id?: string | null;
+            metadata?: { size?: number } | null;
+          }>;
+          if (Array.isArray(items)) {
+            for (const item of items) {
+              if (!item || !item.id) continue;
+              fileCount += 1;
+              totalBytes += Number(item.metadata?.size || 0);
+            }
+          }
+        }
+        return res.json({
+          fileCount,
+          totalBytes,
+          storageProvider: `Supabase Storage (${sb.bucket})`,
+        });
+      }
+
       return res.json({
-        fileCount: metas.length,
+        fileCount,
         totalBytes,
         storageProvider: 'Penyimpanan Objek Privat Server (SIMARSIP Vault)',
       });
@@ -266,7 +384,7 @@ async function startServer() {
   });
 
   // Retrieve private file (requires Firebase ID token + document accessKey from Firestore)
-  app.get('/api/files/:fileId', requireFirebaseAuth, rateLimit(120, 60_000), (req, res) => {
+  app.get('/api/files/:fileId', requireFirebaseAuth, rateLimit(120, 60_000), async (req, res) => {
     try {
       const fileId = req.params.fileId;
       if (!/^[a-zA-Z0-9_\-]{6,128}$/.test(fileId)) {
@@ -275,6 +393,43 @@ async function startServer() {
       const accessKey = String(req.headers['x-file-access-key'] || '');
       if (!accessKey) {
         return res.status(403).json({ error: 'Kunci akses dokumen tidak disertakan.' });
+      }
+
+      if (fileId.startsWith('sb_')) {
+        const sb = getServerSupabaseConfig();
+        if (!sb) {
+          return res.status(503).json({
+            error: 'Supabase Storage belum dikonfigurasi pada server.',
+          });
+        }
+        const objectPath = buildServerSupabasePath(fileId, accessKey);
+        if (!objectPath) {
+          return res.status(403).json({ error: 'Kunci akses atau ID dokumen Supabase tidak valid.' });
+        }
+        const sbRes = await fetch(
+          `${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${objectPath}`,
+          {
+            method: 'GET',
+            headers: buildServerSupabaseHeaders(sb.serviceKey),
+            signal: AbortSignal.timeout(30_000),
+          }
+        );
+        if (!sbRes.ok) {
+          return res.status(sbRes.status === 404 ? 404 : 403).json({
+            error: 'Dokumen tidak ditemukan atau akses ditolak di Supabase Storage.',
+          });
+        }
+        const contentType = sbRes.headers.get('content-type') || 'application/octet-stream';
+        const arrayBuf = await sbRes.arrayBuffer();
+        const isDownload = req.query.download === '1';
+        res.setHeader('Content-Type', contentType);
+        res.setHeader(
+          'Content-Disposition',
+          `${isDownload ? 'attachment' : 'inline'}; filename="${sanitizeFilename(fileId)}"`
+        );
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.send(Buffer.from(arrayBuf));
       }
 
       const metaPath = resolveSafeVaultPath(`${fileId}.meta.json`);
@@ -304,13 +459,40 @@ async function startServer() {
   });
 
   // Delete file (rollback orphan cleanup or super admin purge)
-  app.delete('/api/files/:fileId', requireFirebaseAuth, rateLimit(40, 60_000), (req, res) => {
+  app.delete('/api/files/:fileId', requireFirebaseAuth, rateLimit(40, 60_000), async (req, res) => {
     try {
       const fileId = req.params.fileId;
       if (!/^[a-zA-Z0-9_\-]{6,128}$/.test(fileId)) {
         return res.status(400).json({ error: 'ID file tidak valid.' });
       }
       const accessKey = String(req.headers['x-file-access-key'] || '');
+
+      if (fileId.startsWith('sb_')) {
+        const sb = getServerSupabaseConfig();
+        if (!sb) {
+          return res.status(503).json({ error: 'Supabase Storage belum dikonfigurasi pada server.' });
+        }
+        const objectPath = buildServerSupabasePath(fileId, accessKey);
+        if (!objectPath) {
+          return res.status(403).json({ error: 'Akses penghapusan ditolak.' });
+        }
+        const delRes = await fetch(
+          `${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}`,
+          {
+            method: 'DELETE',
+            headers: buildServerSupabaseHeaders(sb.serviceKey, {
+              'Content-Type': 'application/json',
+            }),
+            body: JSON.stringify({ prefixes: [objectPath] }),
+            signal: AbortSignal.timeout(15_000),
+          }
+        );
+        if (!delRes.ok) {
+          return res.status(502).json({ error: 'Gagal menghapus dokumen di Supabase Storage.' });
+        }
+        return res.json({ deleted: true, fileId });
+      }
+
       const metaPath = resolveSafeVaultPath(`${fileId}.meta.json`);
       const binPath = resolveSafeVaultPath(`${fileId}.bin`);
       if (!fs.existsSync(metaPath)) {
@@ -344,11 +526,39 @@ async function startServer() {
 
       let packagedCount = 0;
       let totalFileBytes = 0;
+      const sb = getServerSupabaseConfig();
 
       for (const item of files) {
         if (!item.fileId || !/^[a-zA-Z0-9_\-]{6,128}$/.test(item.fileId) || !item.accessKey) {
           continue;
         }
+        const safeFolder = (item.folderPath || 'Arsip')
+          .split('/')
+          .map((seg) => sanitizeFilename(seg))
+          .filter(Boolean)
+          .join('/');
+
+        if (item.fileId.startsWith('sb_')) {
+          if (!sb) continue;
+          const objectPath = buildServerSupabasePath(item.fileId, item.accessKey);
+          if (!objectPath) continue;
+          const sbRes = await fetch(
+            `${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${objectPath}`,
+            {
+              method: 'GET',
+              headers: buildServerSupabaseHeaders(sb.serviceKey),
+              signal: AbortSignal.timeout(20_000),
+            }
+          ).catch(() => null);
+          if (!sbRes || !sbRes.ok) continue;
+          const buf = Buffer.from(await sbRes.arrayBuffer());
+          const safeFileName = `${item.fileId}_${sanitizeFilename(item.originalName || item.fileId)}`;
+          zip.file(`dokumen/${safeFolder}/${safeFileName}`, buf);
+          packagedCount += 1;
+          totalFileBytes += buf.length;
+          continue;
+        }
+
         const metaPath = resolveSafeVaultPath(`${item.fileId}.meta.json`);
         const binPath = resolveSafeVaultPath(`${item.fileId}.bin`);
         if (!fs.existsSync(metaPath) || !fs.existsSync(binPath)) continue;
@@ -357,11 +567,6 @@ async function startServer() {
         if (!safeEqualHex(sha256Hex(item.accessKey), meta.accessKeyHash)) continue;
 
         const buf = fs.readFileSync(binPath);
-        const safeFolder = (item.folderPath || 'Arsip')
-          .split('/')
-          .map((seg) => sanitizeFilename(seg))
-          .filter(Boolean)
-          .join('/');
         const safeFileName = `${item.fileId}_${sanitizeFilename(item.originalName || meta.originalName)}`;
         zip.file(`dokumen/${safeFolder}/${safeFileName}`, buf);
         packagedCount += 1;
