@@ -21,7 +21,7 @@ import {
   type UserDirectoryEntry,
 } from './types/simarsip';
 import { canCreateArchive } from './lib/utils';
-import { getAiStatus, getVaultStats } from './lib/apiClient';
+import { getAiStatus, getVaultStats, type WaNotificationResponse } from './lib/apiClient';
 import {
   bootstrapInitialMasterData,
   ensureUserProfile,
@@ -46,6 +46,9 @@ import { NumberingView } from './components/modules/NumberingView';
 import { ClassificationAndMasterView } from './components/modules/ClassificationAndMasterView';
 import { ReportsAndImportView } from './components/modules/ReportsAndImportView';
 import { AdminSystemViews } from './components/modules/AdminSystemViews';
+import { SopAndInventoryView } from './components/modules/SopAndInventoryView';
+import { LetterSubmissionView } from './components/modules/LetterSubmissionView';
+import { WaNotificationModal } from './components/WaNotificationModal';
 
 interface AppDataset {
   settings: SystemSettings | null;
@@ -109,6 +112,11 @@ function SimarsipShell() {
   const [editingArchive, setEditingArchive] = useState<ArchiveRecord | null>(null);
   const [dispositionTarget, setDispositionTarget] = useState<ArchiveRecord | null>(null);
   const [deepLinkChecked, setDeepLinkChecked] = useState(false);
+  const [waModalState, setWaModalState] = useState<{
+    result: WaNotificationResponse;
+    recipientLabel: string;
+    senderLabel: string;
+  } | null>(null);
 
   // Theme preference (UI-only preference)
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -252,8 +260,8 @@ function SimarsipShell() {
       (d) =>
         d.status !== 'selesai' &&
         (userAccount.role === 'super_admin' ||
-          userAccount.role === 'admin_persuratan' ||
-          d.toUid === userAccount.uid)
+          d.toUid === userAccount.uid ||
+          (Boolean(userAccount.unitId) && d.toUnitId === userAccount.unitId))
     ).length;
   }, [data.dispositions, userAccount]);
 
@@ -287,7 +295,7 @@ function SimarsipShell() {
   const handleOpenDisposition = (archive: ArchiveRecord) => {
     setSelectedArchiveId(null);
     setDispositionTarget(archive);
-    setActiveView('disposisi-surat');
+    setActiveView(userAccount?.role === 'super_admin' ? 'disposisi-surat' : 'pengajuan-surat');
   };
 
   const handleSeedDemo = async () => {
@@ -398,6 +406,7 @@ function SimarsipShell() {
           dispositions={data.dispositions}
           auditLogs={data.auditLogs}
           user={userAccount}
+          settings={data.settings}
           onBack={() => setSelectedArchiveId(null)}
           onEdit={handleOpenEdit}
           onOpenDisposition={handleOpenDisposition}
@@ -407,7 +416,18 @@ function SimarsipShell() {
       );
     }
 
-    switch (activeView) {
+    const isSuperAdmin = userAccount.role === 'super_admin';
+    const nonAdminAllowed: NavSectionId[] = [
+      'dashboard',
+      'surat-masuk',
+      'surat-keluar',
+      'pengajuan-surat',
+      'pedoman-sop',
+    ];
+    const effectiveView: NavSectionId =
+      !isSuperAdmin && !nonAdminAllowed.includes(activeView) ? 'dashboard' : activeView;
+
+    switch (effectiveView) {
       case 'dashboard':
         return (
           <DashboardView
@@ -420,10 +440,27 @@ function SimarsipShell() {
             onOpenCreate={handleOpenCreate}
             onOpenSearch={() => setSearchOpen(true)}
             onOpenArchive={handleOpenDetail}
-            onPrintRecap={() => handleNavigate('rekapitulasi-surat')}
+            onPrintRecap={() =>
+              handleNavigate(isSuperAdmin ? 'rekapitulasi-surat' : 'pengajuan-surat')
+            }
             onSeedDemo={handleSeedDemo}
             onPurgeDemo={handlePurgeDemo}
             demoLoading={demoLoading}
+          />
+        );
+
+      case 'pengajuan-surat':
+        return (
+          <LetterSubmissionView
+            user={userAccount}
+            archives={data.archives}
+            dispositions={data.dispositions}
+            units={data.units}
+            userDirectory={data.userDirectory}
+            settings={data.settings}
+            onOpenArchive={handleOpenDetail}
+            onOpenCreateLetter={() => handleOpenCreate('outgoing')}
+            onRefresh={handleRefresh}
           />
         );
 
@@ -451,7 +488,7 @@ function SimarsipShell() {
         };
         return (
           <LettersListView
-            mode={modeMap[activeView]}
+            mode={modeMap[effectiveView]}
             user={userAccount}
             archives={data.archives}
             documents={data.documents}
@@ -519,7 +556,7 @@ function SimarsipShell() {
       case 'data-lembaga-unit':
         return (
           <ClassificationAndMasterView
-            mode={activeView}
+            mode={effectiveView}
             user={userAccount}
             archives={data.archives}
             organizations={data.organizations}
@@ -536,7 +573,7 @@ function SimarsipShell() {
       case 'ekspor-data':
         return (
           <ReportsAndImportView
-            mode={activeView}
+            mode={effectiveView}
             user={userAccount}
             archives={data.archives}
             dispositions={data.dispositions}
@@ -547,13 +584,16 @@ function SimarsipShell() {
           />
         );
 
+      case 'pedoman-sop':
+        return <SopAndInventoryView user={userAccount} onRefresh={handleRefresh} />;
+
       case 'manajemen-pengguna':
       case 'riwayat-aktivitas':
       case 'backup-restore':
       case 'pengaturan':
         return (
           <AdminSystemViews
-            mode={activeView}
+            mode={effectiveView}
             user={userAccount}
             usersList={data.users}
             units={data.units}
@@ -619,6 +659,17 @@ function SimarsipShell() {
         onSaved={async () => {
           await handleRefresh();
         }}
+        onSubmittedWithWa={(payload) => {
+          setWaModalState(payload);
+        }}
+      />
+
+      <WaNotificationModal
+        open={Boolean(waModalState)}
+        onClose={() => setWaModalState(null)}
+        recipientLabel={waModalState?.recipientLabel || ''}
+        senderLabel={waModalState?.senderLabel || ''}
+        result={waModalState?.result || null}
       />
     </Layout>
   );

@@ -29,6 +29,7 @@ import {
   type AuditLogEntry,
   type Disposition,
   type DocumentVersion,
+  type SystemSettings,
   type UserAccount,
 } from '../../types/simarsip';
 import {
@@ -39,6 +40,7 @@ import {
   formatWaktuIndonesia,
 } from '../../lib/utils';
 import { fetchVaultFileBlob, uploadVaultFile } from '../../lib/apiClient';
+import { exportReceiptPdf } from '../../lib/exportUtils';
 import {
   fetchDocumentVersions,
   replaceDocumentWithVersion,
@@ -54,6 +56,7 @@ interface ArchiveDetailSplitViewProps {
   dispositions: Disposition[];
   auditLogs: AuditLogEntry[];
   user: UserAccount;
+  settings?: SystemSettings | null;
   onBack: () => void;
   onEdit: (archive: ArchiveRecord) => void;
   onOpenDisposition: (archive: ArchiveRecord) => void;
@@ -68,6 +71,7 @@ export function ArchiveDetailSplitView({
   dispositions,
   auditLogs,
   user,
+  settings = null,
   onBack,
   onEdit,
   onOpenDisposition,
@@ -324,6 +328,15 @@ export function ArchiveDetailSplitView({
               Unduh
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => exportReceiptPdf(archive, settings)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            title="Cetak Bukti Penerimaan Surat (Pasal 8)"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            Bukti Terima
+          </button>
           <button
             type="button"
             onClick={() => window.print()}

@@ -4,6 +4,7 @@ import {
   Inbox,
   Send,
   BookOpen,
+  BookMarked,
   Share2,
   Hash,
   Archive,
@@ -31,6 +32,8 @@ import {
   Menu,
   X,
   LogOut,
+  Bell,
+  MessageCircle,
 } from 'lucide-react';
 import {
   DEFAULT_INSTITUTION_LOGO,
@@ -91,64 +94,95 @@ export function Layout({
   const isSuperAdmin = user.role === 'super_admin';
   const isAdminOrAbove = user.role === 'super_admin' || user.role === 'admin_persuratan';
 
-  const navGroups: NavGroup[] = [
-    {
-      label: 'Utama',
-      items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }],
-    },
-    {
-      label: 'Persuratan',
-      items: [
-        { id: 'surat-masuk', label: 'Surat Masuk', icon: Inbox },
-        { id: 'surat-keluar', label: 'Surat Keluar', icon: Send },
-        { id: 'register-surat', label: 'Register Surat', icon: BookOpen },
+  const navGroups: NavGroup[] = isSuperAdmin
+    ? [
         {
-          id: 'disposisi-surat',
-          label: 'Disposisi Surat',
-          icon: Share2,
-          badgeCount: pendingDispositionsCount,
+          label: 'Utama',
+          items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }],
         },
-        { id: 'penomoran-surat', label: 'Penomoran Surat', icon: Hash },
-      ],
-    },
-    {
-      label: 'Kearsipan',
-      items: [
-        { id: 'semua-arsip', label: 'Semua Arsip', icon: Archive },
-        { id: 'klasifikasi-arsip', label: 'Klasifikasi Arsip', icon: Tags },
-        { id: 'folder-arsip', label: 'Folder Arsip', icon: FolderTree },
-        { id: 'arsip-favorit', label: 'Arsip Favorit', icon: Star },
-        { id: 'arsip-permanen', label: 'Arsip Permanen', icon: Shield },
-        { id: 'tempat-sampah', label: 'Tempat Sampah', icon: Trash2 },
-      ],
-    },
-    {
-      label: 'Pelaporan',
-      items: [
-        { id: 'rekapitulasi-surat', label: 'Rekapitulasi Surat', icon: FileSpreadsheet },
-        { id: 'statistik-persuratan', label: 'Statistik Persuratan', icon: BarChart3 },
-        { id: 'ekspor-data', label: 'Ekspor Data', icon: Download },
-      ],
-    },
-    {
-      label: 'Administrasi Sistem',
-      items: [
-        { id: 'data-lembaga-unit', label: 'Data Lembaga dan Unit', icon: Building2, adminOnly: true },
-        { id: 'jenis-surat', label: 'Jenis Surat', icon: FileType, adminOnly: true },
-        { id: 'kode-klasifikasi', label: 'Kode Klasifikasi', icon: FolderKanban, adminOnly: true },
         {
-          id: 'manajemen-pengguna',
-          label: 'Manajemen Pengguna',
-          icon: Users,
-          superAdminOnly: true,
-          badgeCount: pendingUsersCount,
+          label: 'Persuratan',
+          items: [
+            { id: 'surat-masuk', label: 'Surat Masuk', icon: Inbox },
+            { id: 'surat-keluar', label: 'Surat Keluar', icon: Send },
+            {
+              id: 'pengajuan-surat',
+              label: 'Pengajuan & Notif WA',
+              icon: MessageCircle,
+              badgeCount: pendingDispositionsCount,
+            },
+            { id: 'register-surat', label: 'Register Surat', icon: BookOpen },
+            {
+              id: 'disposisi-surat',
+              label: 'Disposisi Surat',
+              icon: Share2,
+              badgeCount: pendingDispositionsCount,
+            },
+            { id: 'penomoran-surat', label: 'Penomoran Surat', icon: Hash },
+          ],
         },
-        { id: 'riwayat-aktivitas', label: 'Riwayat Aktivitas', icon: History },
-        { id: 'backup-restore', label: 'Backup dan Restore', icon: DatabaseBackup, adminOnly: true },
-        { id: 'pengaturan', label: 'Pengaturan', icon: Settings, superAdminOnly: true },
-      ],
-    },
-  ];
+        {
+          label: 'Kearsipan',
+          items: [
+            { id: 'semua-arsip', label: 'Semua Arsip', icon: Archive },
+            { id: 'klasifikasi-arsip', label: 'Klasifikasi Arsip', icon: Tags },
+            { id: 'folder-arsip', label: 'Folder Arsip', icon: FolderTree },
+            { id: 'arsip-favorit', label: 'Arsip Favorit', icon: Star },
+            { id: 'arsip-permanen', label: 'Arsip Permanen', icon: Shield },
+            { id: 'tempat-sampah', label: 'Tempat Sampah', icon: Trash2 },
+          ],
+        },
+        {
+          label: 'Pelaporan',
+          items: [
+            { id: 'rekapitulasi-surat', label: 'Rekapitulasi Surat', icon: FileSpreadsheet },
+            { id: 'statistik-persuratan', label: 'Statistik Persuratan', icon: BarChart3 },
+            { id: 'ekspor-data', label: 'Ekspor Data', icon: Download },
+          ],
+        },
+        {
+          label: 'Administrasi Sistem',
+          items: [
+            { id: 'data-lembaga-unit', label: 'Data Lembaga dan Unit', icon: Building2, adminOnly: true },
+            { id: 'jenis-surat', label: 'Jenis Surat', icon: FileType, adminOnly: true },
+            { id: 'kode-klasifikasi', label: 'Kode Klasifikasi', icon: FolderKanban, adminOnly: true },
+            {
+              id: 'manajemen-pengguna',
+              label: 'Manajemen Pengguna',
+              icon: Users,
+              superAdminOnly: true,
+              badgeCount: pendingUsersCount,
+            },
+            { id: 'riwayat-aktivitas', label: 'Riwayat Aktivitas', icon: History },
+            { id: 'backup-restore', label: 'Backup dan Restore', icon: DatabaseBackup, adminOnly: true },
+            { id: 'pedoman-sop', label: 'Pedoman & SOP', icon: BookMarked },
+            { id: 'pengaturan', label: 'Pengaturan', icon: Settings, superAdminOnly: true },
+          ],
+        },
+      ]
+    : [
+        {
+          label: 'Utama',
+          items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }],
+        },
+        {
+          label: 'Layanan Surat',
+          items: [
+            { id: 'surat-keluar', label: 'Surat Keluar', icon: Send },
+            { id: 'surat-masuk', label: 'Surat Masuk', icon: Inbox },
+            {
+              id: 'pengajuan-surat',
+              label: 'Pengajuan & Notif WA',
+              icon: MessageCircle,
+              badgeCount: pendingDispositionsCount,
+            },
+          ],
+        },
+        {
+          label: 'Panduan',
+          items: [{ id: 'pedoman-sop', label: 'Pedoman & SOP', icon: BookMarked }],
+        },
+      ];
 
   const activeItem = navGroups.flatMap((g) => g.items).find((i) => i.id === activeView);
   const activeGroup = navGroups.find((g) => g.items.some((i) => i.id === activeView));
@@ -361,6 +395,21 @@ export function Layout({
               <kbd className="hidden md:inline font-mono text-[10px] text-slate-400 dark:text-slate-500">
                 Ctrl+K
               </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectNav('pengajuan-surat')}
+              className="relative p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+              title="Notifikasi & Pengajuan Surat"
+              aria-label="Notifikasi pengajuan surat"
+            >
+              <Bell className="w-4 h-4" />
+              {pendingDispositionsCount > 0 && (
+                <span className="absolute top-1 right-1 min-w-[14px] h-[14px] px-1 rounded-full bg-emerald-700 text-white text-[9px] font-bold leading-[14px] text-center tabular-nums">
+                  {pendingDispositionsCount > 99 ? '99+' : pendingDispositionsCount}
+                </span>
+              )}
             </button>
 
             <button

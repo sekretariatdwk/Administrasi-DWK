@@ -5,6 +5,7 @@ import {
   DatabaseBackup,
   Download,
   History,
+  RefreshCw,
   Save,
   Shield,
   Sparkles,
@@ -36,8 +37,10 @@ import {
   logAudit,
   saveArchiveDocumentMetadata,
   saveBackupHistoryRecord,
+  syncOfficialPpdwkMasterData,
   updateSystemSettings,
 } from '../../services/firestoreService';
+import { PPDWK_OFFICIAL_IDENTITY } from '../../data/ppdwkRegulation';
 import { useToast } from '../ToastContext';
 import { ConfirmDialog } from '../ConfirmDialog';
 
@@ -109,6 +112,7 @@ export function AdminSystemViews({
   const [aiEnabled, setAiEnabled] = useState(settings?.aiEnabled ?? true);
   const [aiAllowConf, setAiAllowConf] = useState(settings?.aiAllowConfidential ?? false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [syncingRegulation, setSyncingRegulation] = useState(false);
 
   useEffect(() => {
     if (!settings) return;
@@ -141,7 +145,13 @@ export function AdminSystemViews({
 
   const handleUpdateUser = async (
     target: UserAccount,
-    patch: { role?: UserRole; status?: UserStatus; unitId?: string; allowedUnitIds?: string[] }
+    patch: {
+      role?: UserRole;
+      status?: UserStatus;
+      unitId?: string;
+      allowedUnitIds?: string[];
+      phone?: string;
+    }
   ) => {
     try {
       const unitObj = units.find((u) => u.id === (patch.unitId ?? target.unitId));
@@ -149,12 +159,14 @@ export function AdminSystemViews({
       const nextStatus = patch.status ?? target.status;
       const nextUnitId = patch.unitId !== undefined ? patch.unitId : target.unitId || '';
       const nextUnitName = unitObj?.name || target.unitName || '';
+      const nextPhone = patch.phone !== undefined ? patch.phone.trim() : target.phone || '';
 
       await updateDoc(doc(db, 'users', target.uid), {
         role: nextRole,
         status: nextStatus,
         unitId: nextUnitId,
         unitName: nextUnitName,
+        phone: nextPhone,
         allowedUnitIds: patch.allowedUnitIds ?? target.allowedUnitIds ?? (nextUnitId ? [nextUnitId] : []),
         updatedAt: serverTimestamp(),
       });
@@ -163,6 +175,7 @@ export function AdminSystemViews({
         status: nextStatus,
         unitId: nextUnitId,
         unitName: nextUnitName,
+        phone: nextPhone,
         updatedAt: serverTimestamp(),
       });
       await logAudit({
@@ -170,10 +183,10 @@ export function AdminSystemViews({
         action: 'UBAH_HAK_AKSES_PENGGUNA',
         entityType: 'users',
         entityId: target.uid,
-        summary: `Memperbarui pengguna ${target.displayName}: peran ${ROLE_LABELS[nextRole]}, status ${nextStatus}`,
+        summary: `Memperbarui pengguna ${target.displayName}: peran ${ROLE_LABELS[nextRole]}, status ${nextStatus}${nextPhone ? `, WA ${nextPhone}` : ''}`,
       });
       await onRefresh();
-      showToast(`Hak akses ${target.displayName} diperbarui.`, 'success');
+      showToast(`Data ${target.displayName} diperbarui.`, 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal memperbarui pengguna.', 'error');
     }
@@ -356,7 +369,8 @@ export function AdminSystemViews({
                 <tr>
                   <th className="py-3 px-4">Nama & Email</th>
                   <th className="py-3 px-3">Peran</th>
-                  <th className="py-3 px-3">Unit Kerja</th>
+                  <th className="py-3 px-3">Satker / Unit Kerja</th>
+                  <th className="py-3 px-3">Nomor WhatsApp</th>
                   <th className="py-3 px-3">Status Akun</th>
                   <th className="py-3 px-4 text-right">Tindakan Cepat</th>
                 </tr>
@@ -391,15 +405,29 @@ export function AdminSystemViews({
                             allowedUnitIds: e.target.value ? [e.target.value] : [],
                           })
                         }
-                        className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg max-w-[200px]"
                       >
-                        <option value="">-- Pilih Unit --</option>
-                        {units.map((un) => (
+                        <option value="">-- Pilih Satker --</option>
+                        {units.filter((un) => un.isActive).map((un) => (
                           <option key={un.id} value={un.id}>
-                            {un.name}
+                            {un.code} — {un.name}
                           </option>
                         ))}
                       </select>
+                    </td>
+                    <td className="py-3 px-3">
+                      <input
+                        type="text"
+                        defaultValue={u.phone || ''}
+                        placeholder="0812xxxxxxxx"
+                        onBlur={(e) => {
+                          const val = e.target.value.trim();
+                          if (val !== (u.phone || '')) {
+                            void handleUpdateUser(u, { phone: val });
+                          }
+                        }}
+                        className="w-36 px-2.5 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                      />
                     </td>
                     <td className="py-3 px-3 font-medium">
                       {u.status === 'active' ? (
@@ -631,12 +659,38 @@ export function AdminSystemViews({
   // pengaturan
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-lg font-bold">Pengaturan Identitas Lembaga & Sistem</h2>
-        <p className="text-xs text-slate-500">
-          Seluruh identitas lembaga, kop surat cetak, dan kebijakan fitur dapat diubah tanpa
-          menyentuh source code.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold">Pengaturan Identitas Lembaga & Sistem</h2>
+          <p className="text-xs text-slate-500">
+            Seluruh identitas lembaga, kop surat cetak, dan kebijakan fitur dapat diubah tanpa
+            menyentuh source code.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={syncingRegulation}
+          onClick={async () => {
+            setSyncingRegulation(true);
+            try {
+              const res = await syncOfficialPpdwkMasterData(user);
+              await onRefresh();
+              showToast(
+                `Berhasil menyinkronkan ${res.satkerCount} satker, ${res.letterTypeCount} jenis surat, ${res.classificationCount} klasifikasi, kop surat & nomor resmi.`,
+                'success'
+              );
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Gagal menyinkronkan data master.', 'error');
+            } finally {
+              setSyncingRegulation(false);
+            }
+          }}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 rounded-lg cursor-pointer shrink-0 disabled:opacity-50"
+          title={`Terapkan ${PPDWK_OFFICIAL_IDENTITY.regulationTitle}`}
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncingRegulation ? 'animate-spin' : ''}`} />
+          {syncingRegulation ? 'Menyinkronkan...' : 'Terapkan Standar Peraturan No. 02 Th. 2025'}
+        </button>
       </div>
 
       <form

@@ -20,6 +20,11 @@ import {
   generateDocId,
 } from '../../lib/utils';
 import { cancelLetterNumber, issueAutomaticLetterNumber, logAudit } from '../../services/firestoreService';
+import {
+  PPDWK_OBJECT_CODES,
+  PPDWK_OFFICIAL_IDENTITY,
+  PPDWK_PERIHAL_CODES,
+} from '../../data/ppdwkRegulation';
 import { useToast } from '../ToastContext';
 
 interface NumberingViewProps {
@@ -49,10 +54,10 @@ export function NumberingView({
   const activeFormat = formats.find((f) => f.isDefault) || formats[0];
 
   const [pattern, setPattern] = useState(
-    activeFormat?.pattern || '{NO}/{LEMBAGA}/{KLASIFIKASI}/{ROMAWI}/{TAHUN}'
+    activeFormat?.pattern || PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern
   );
   const [orgCode, setOrgCode] = useState(
-    activeFormat?.orgCode || organizations[0]?.code || settings?.institutionShortName || 'PP.DLWK'
+    activeFormat?.orgCode || organizations[0]?.code || 'PP.DWK'
   );
   const [resetPolicy, setResetPolicy] = useState<NumberingFormat['resetPolicy']>(
     activeFormat?.resetPolicy || 'per_tahun'
@@ -61,6 +66,9 @@ export function NumberingView({
   const [savingFmt, setSavingFmt] = useState(false);
 
   const [selUnitId, setSelUnitId] = useState(units[0]?.id || '');
+  const [customIssuer, setCustomIssuer] = useState('');
+  const [objectCode, setObjectCode] = useState<'A' | 'B'>('A');
+  const [perihalCode, setPerihalCode] = useState<'01' | '02' | '03'>('03');
   const [selTypeId, setSelTypeId] = useState(letterTypes[0]?.id || '');
   const [selClassCode, setSelClassCode] = useState(classifications[0]?.code || 'A-01');
   const [subject, setSubject] = useState('');
@@ -70,20 +78,27 @@ export function NumberingView({
   const [cancelReason, setCancelReason] = useState('');
 
   const now = new Date();
-  const previewNumber = useMemo(() => {
+  const effectiveIssuerCode = useMemo(() => {
+    if (customIssuer.trim()) return customIssuer.trim();
     const unit = units.find((u) => u.id === selUnitId);
+    return unit?.code || 'PP.DWK';
+  }, [customIssuer, units, selUnitId]);
+
+  const previewNumber = useMemo(() => {
     const lType = letterTypes.find((t) => t.id === selTypeId);
     return compileLetterNumberPattern(pattern, {
       seq: 1,
       padDigits,
       orgCode,
-      unitCode: unit?.code || 'SEK',
+      unitCode: effectiveIssuerCode,
       typeCode: lType?.code || 'UND',
       classCode: selClassCode,
+      objectCode,
+      perihalCode,
       month: now.getMonth() + 1,
       year: now.getFullYear(),
     });
-  }, [pattern, padDigits, orgCode, selUnitId, selTypeId, selClassCode, units, letterTypes]);
+  }, [pattern, padDigits, orgCode, effectiveIssuerCode, selTypeId, selClassCode, objectCode, perihalCode, letterTypes]);
 
   const handleSaveFormat = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,10 +153,12 @@ export function NumberingView({
         user,
         format: { ...fmt, pattern, orgCode, resetPolicy, padDigits },
         orgCode,
-        unitCode: unit?.code || 'SEK',
+        unitCode: effectiveIssuerCode,
         unitId: unit?.id,
         typeCode: lType?.code || 'SRT',
         classCode: selClassCode,
+        objectCode,
+        perihalCode,
         year: now.getFullYear(),
         month: now.getMonth() + 1,
         status,
@@ -210,9 +227,23 @@ export function NumberingView({
                 className="w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
               />
               <p className="text-[11px] text-slate-400 mt-1">
-                Token tersedia: {'{NO}'}, {'{LEMBAGA}'}, {'{UNIT}'}, {'{JENIS}'}, {'{KLASIFIKASI}'},{' '}
-                {'{ROMAWI}'}, {'{BULAN}'}, {'{TAHUN}'}
+                Token tersedia: {'{NO}'}, {'{UNIT}'}/{'{PENGELUAR}'}, {'{OBJEK}'}, {'{PERIHAL}'},{' '}
+                {'{LEMBAGA}'}, {'{JENIS}'}, {'{KLASIFIKASI}'}, {'{ROMAWI}'}, {'{BULAN}'}, {'{TAHUN}'}
               </p>
+              {canManageMasterData(user.role) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPattern(PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern);
+                    setOrgCode('PP.DWK');
+                    setPadDigits(3);
+                    setResetPolicy('per_tahun');
+                  }}
+                  className="mt-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  Terapkan Format Resmi Peraturan No. 02 Th. 2025 ({PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern})
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-3 gap-3">
@@ -271,9 +302,9 @@ export function NumberingView({
         {/* Issue / Reserve Number */}
         <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 text-xs">
           <h3 className="text-sm font-semibold">Terbitkan atau Reservasi Nomor Baru</h3>
-          <div className="grid sm:grid-cols-3 gap-3">
+          <div className="grid sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium mb-1">Unit Kerja</label>
+              <label className="block font-medium mb-1">Satker Pengeluar</label>
               <select
                 value={selUnitId}
                 onChange={(e) => setSelUnitId(e.target.value)}
@@ -287,10 +318,58 @@ export function NumberingView({
               </select>
             </div>
             <div>
+              <label className="block font-medium mb-1">Kode Kepanitiaan (opsional)</label>
+              <input
+                type="text"
+                value={customIssuer}
+                onChange={(e) => setCustomIssuer(e.target.value)}
+                placeholder="Mis. Pan.HARLAH.PP.DWK"
+                className="w-full px-2.5 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Objek Surat (Pasal 4 ayat 3 huruf e)</label>
+              <select
+                value={objectCode}
+                onChange={(e) => setObjectCode(e.target.value as 'A' | 'B')}
+                className="w-full px-2.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                {PPDWK_OBJECT_CODES.map((o) => (
+                  <option key={o.code} value={o.code}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Kode Perihal (Pasal 4 ayat 3 huruf f)</label>
+              <select
+                value={perihalCode}
+                onChange={(e) => setPerihalCode(e.target.value as '01' | '02' | '03')}
+                className="w-full px-2.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+              >
+                {PPDWK_PERIHAL_CODES.map((p) => (
+                  <option key={p.code} value={p.code}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label className="block font-medium mb-1">Jenis Surat</label>
               <select
                 value={selTypeId}
-                onChange={(e) => setSelTypeId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelTypeId(nextId);
+                  const found = letterTypes.find((t) => t.id === nextId);
+                  if (found) {
+                    const nm = found.name.toLowerCase();
+                    if (nm.includes('undangan')) setPerihalCode('01');
+                    else if (nm.includes('keputusan') || nm.includes('peraturan')) setPerihalCode('02');
+                    else setPerihalCode('03');
+                  }
+                }}
                 className="w-full px-2.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
               >
                 {letterTypes.filter((t) => t.isActive).map((t) => (
@@ -301,7 +380,7 @@ export function NumberingView({
               </select>
             </div>
             <div>
-              <label className="block font-medium mb-1">Klasifikasi</label>
+              <label className="block font-medium mb-1">Klasifikasi Arsip</label>
               <select
                 value={selClassCode}
                 onChange={(e) => setSelClassCode(e.target.value)}
@@ -309,12 +388,12 @@ export function NumberingView({
               >
                 {classifications.filter((c) => c.isActive).map((c) => (
                   <option key={c.id} value={c.code}>
-                    {c.code}
+                    {c.code} — {c.name}
                   </option>
                 ))}
               </select>
             </div>
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <label className="block font-medium mb-1">Perihal / Keterangan Penggunaan</label>
               <input
                 type="text"
@@ -324,6 +403,12 @@ export function NumberingView({
                 className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
               />
             </div>
+            <p className="sm:col-span-2 text-[11px] text-slate-500 dark:text-slate-400">
+              Ketentuan amplop:{' '}
+              {objectCode === 'A'
+                ? 'Surat internal (A) diberikan tanpa amplop.'
+                : 'Surat eksternal (B) wajib amplop ber-kop, tujuan diawali "Kepada" tanpa "Yth".'}
+            </p>
           </div>
 
           {canManageNumbering(user.role) && (

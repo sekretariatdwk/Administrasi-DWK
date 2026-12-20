@@ -13,6 +13,7 @@ export type NavSectionId =
   | 'surat-keluar'
   | 'register-surat'
   | 'disposisi-surat'
+  | 'pengajuan-surat'
   | 'penomoran-surat'
   | 'semua-arsip'
   | 'klasifikasi-arsip'
@@ -29,6 +30,7 @@ export type NavSectionId =
   | 'manajemen-pengguna'
   | 'riwayat-aktivitas'
   | 'backup-restore'
+  | 'pedoman-sop'
   | 'pengaturan';
 
 export interface UserAccount {
@@ -50,6 +52,7 @@ export interface UserDirectoryEntry {
   uid: string;
   displayName: string;
   jabatan?: string;
+  phone?: string;
   role: UserRole;
   status: UserStatus;
   unitId?: string;
@@ -79,6 +82,7 @@ export interface OrganizationalUnit {
   name: string;
   level: 'biro' | 'bidang' | 'divisi' | 'unit_pendidikan' | 'sekretariat' | 'lainnya';
   headName?: string;
+  whatsapp?: string;
   isActive: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;

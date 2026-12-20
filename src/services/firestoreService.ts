@@ -42,6 +42,12 @@ import {
   generateDocId,
   todayJakartaIso,
 } from '../lib/utils';
+import {
+  PPDWK_CLASSIFICATIONS,
+  PPDWK_LETTER_TYPES,
+  PPDWK_OFFICIAL_IDENTITY,
+  PPDWK_SATKER_LIST,
+} from '../data/ppdwkRegulation';
 
 function cleanPayload<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
@@ -143,40 +149,178 @@ export async function logAudit(params: {
   }
 }
 
-const INITIAL_LETTER_TYPES: Array<{ id: string; code: string; name: string }> = [
-  { id: 'lt_undangan', code: 'UND', name: 'Surat Undangan' },
-  { id: 'lt_edaran', code: 'SE', name: 'Surat Edaran' },
-  { id: 'lt_keputusan', code: 'SK', name: 'Surat Keputusan' },
-  { id: 'lt_permohonan', code: 'PRM', name: 'Surat Permohonan' },
-  { id: 'lt_pemberitahuan', code: 'PMB', name: 'Surat Pemberitahuan' },
-  { id: 'lt_tugas', code: 'ST', name: 'Surat Tugas' },
-  { id: 'lt_keterangan', code: 'SKT', name: 'Surat Keterangan' },
-  { id: 'lt_izin', code: 'IZN', name: 'Surat Izin' },
-  { id: 'lt_rekomendasi', code: 'REK', name: 'Surat Rekomendasi' },
-  { id: 'lt_peminjaman', code: 'PMJ', name: 'Surat Peminjaman' },
-  { id: 'lt_pengantar', code: 'PNG', name: 'Surat Pengantar' },
-  { id: 'lt_perjanjian', code: 'SPK', name: 'Surat Perjanjian' },
-  { id: 'lt_instruksi', code: 'INS', name: 'Surat Instruksi' },
-  { id: 'lt_berita_acara', code: 'BA', name: 'Berita Acara' },
-  { id: 'lt_nota_dinas', code: 'ND', name: 'Nota Dinas' },
-  { id: 'lt_lainnya', code: 'SL', name: 'Surat Lainnya' },
-];
+const INITIAL_LETTER_TYPES = PPDWK_LETTER_TYPES.map((lt) => ({
+  id: lt.id,
+  code: lt.code,
+  name: lt.name,
+  description: lt.description,
+}));
 
-const INITIAL_CLASSIFICATIONS: Array<{
-  id: string;
-  code: string;
-  name: string;
-  activeYears: number;
-  inactiveYears: number;
-  finalAction: 'permanen' | 'musnah' | 'tinjau';
-}> = [
-  { id: 'cls_a01', code: 'A-01', name: 'Administrasi Umum & Sekretariat', activeYears: 3, inactiveYears: 5, finalAction: 'tinjau' },
-  { id: 'cls_b01', code: 'B-01', name: 'Pendidikan, Kurikulum & Kepesantrenan', activeYears: 5, inactiveYears: 10, finalAction: 'permanen' },
-  { id: 'cls_c01', code: 'C-01', name: 'Kepegawaian & Pengurus Lembaga', activeYears: 5, inactiveYears: 10, finalAction: 'permanen' },
-  { id: 'cls_d01', code: 'D-01', name: 'Keuangan, Wakaf & Aset Yayasan', activeYears: 5, inactiveYears: 10, finalAction: 'permanen' },
-  { id: 'cls_e01', code: 'E-01', name: 'Hubungan Masyarakat & Kerja Sama', activeYears: 2, inactiveYears: 3, finalAction: 'tinjau' },
-  { id: 'cls_f01', code: 'F-01', name: 'Legalitas, Akta & Keputusan Pimpinan', activeYears: 10, inactiveYears: 20, finalAction: 'permanen' },
-];
+const INITIAL_CLASSIFICATIONS = PPDWK_CLASSIFICATIONS.map((cls) => ({
+  id: cls.id,
+  code: cls.code,
+  name: cls.name,
+  description: cls.description,
+  activeYears: cls.activeYears,
+  inactiveYears: cls.inactiveYears,
+  finalAction: cls.finalAction,
+}));
+
+/**
+ * Sinkronisasi idempoten seluruh data master resmi sesuai
+ * Peraturan Kepala Pesantren Nomor 02 Tahun 2025 tentang Pedoman Administrasi.
+ * Tidak menghapus/mengubah data arsip yang sudah ada.
+ */
+export async function syncOfficialPpdwkMasterData(user: UserAccount): Promise<{
+  satkerCount: number;
+  letterTypeCount: number;
+  classificationCount: number;
+}> {
+  if (user.role !== 'super_admin') {
+    throw new Error('Hanya Super Administrator yang dapat menyinkronkan data master resmi.');
+  }
+
+  try {
+    const batch = writeBatch(db);
+
+    batch.set(
+      doc(db, 'system_settings', 'main'),
+      {
+        id: 'main',
+        institutionName: PPDWK_OFFICIAL_IDENTITY.institutionName,
+        institutionShortName: PPDWK_OFFICIAL_IDENTITY.institutionShortName,
+        institutionAddress: PPDWK_OFFICIAL_IDENTITY.address,
+        institutionPhone: PPDWK_OFFICIAL_IDENTITY.phone,
+        institutionEmail: user.email,
+        logoUrl: '/assets/aistudio/logo_890120b2.png',
+        kopHeaderLine1: PPDWK_OFFICIAL_IDENTITY.kopIndonesian,
+        kopHeaderLine2: PPDWK_OFFICIAL_IDENTITY.kopRegion,
+        kopHeaderLine3: PPDWK_OFFICIAL_IDENTITY.kopAddressLine,
+        defaultSignatoryName: PPDWK_OFFICIAL_IDENTITY.kepalaPesantren,
+        defaultSignatoryTitle: PPDWK_OFFICIAL_IDENTITY.kepalaPesantrenTitle,
+        defaultNumberingPattern: PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    batch.set(
+      doc(db, 'organizations', 'org_utama'),
+      {
+        id: 'org_utama',
+        code: 'PP.DWK',
+        name: PPDWK_OFFICIAL_IDENTITY.institutionName,
+        type: 'pondok_pesantren',
+        address: PPDWK_OFFICIAL_IDENTITY.address,
+        phone: PPDWK_OFFICIAL_IDENTITY.phone,
+        email: user.email,
+        headName: PPDWK_OFFICIAL_IDENTITY.kepalaPesantren,
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    for (const s of PPDWK_SATKER_LIST) {
+      batch.set(
+        doc(db, 'organizational_units', s.id),
+        {
+          id: s.id,
+          orgId: 'org_utama',
+          code: s.code,
+          name: s.name,
+          level: s.level,
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    // Nonaktifkan 5 unit placeholder lama jika masih ada agar dropdown hanya memuat 26 Satker resmi
+    const legacyUnitIds = [
+      'unit_sekretariat',
+      'unit_kepesantrenan',
+      'unit_madrasah',
+      'unit_keuangan',
+      'unit_humas',
+    ];
+    for (const legacyId of legacyUnitIds) {
+      const legacyRef = doc(db, 'organizational_units', legacyId);
+      const legacySnap = await getDoc(legacyRef);
+      if (legacySnap.exists()) {
+        batch.update(legacyRef, {
+          isActive: false,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    for (const lt of PPDWK_LETTER_TYPES) {
+      batch.set(
+        doc(db, 'letter_types', lt.id),
+        {
+          id: lt.id,
+          code: lt.code,
+          name: lt.name,
+          description: `${lt.group === 'statuter' ? '[Statuter]' : '[Non-Statuter]'} Kode Perihal ${lt.perihalCode} — ${lt.description}`,
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    for (const cls of PPDWK_CLASSIFICATIONS) {
+      batch.set(
+        doc(db, 'classification_codes', cls.id),
+        {
+          id: cls.id,
+          code: cls.code,
+          name: cls.name,
+          description: cls.description,
+          activeYears: cls.activeYears,
+          inactiveYears: cls.inactiveYears,
+          finalAction: cls.finalAction,
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    batch.set(doc(db, 'numbering_formats', 'fmt_standar'), {
+      id: 'fmt_standar',
+      name: 'Format Resmi PP DWK (Peraturan No. 02 Th. 2025)',
+      pattern: PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern,
+      orgCode: 'PP.DWK',
+      resetPolicy: 'per_tahun',
+      padDigits: 3,
+      isDefault: true,
+      isActive: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+
+    await logAudit({
+      actor: user,
+      action: 'SINKRON_REGULASI_2025',
+      entityType: 'system_settings',
+      entityId: 'main',
+      summary: `Menyinkronkan ${PPDWK_SATKER_LIST.length} satker, ${PPDWK_LETTER_TYPES.length} jenis surat, ${PPDWK_CLASSIFICATIONS.length} klasifikasi, kop surat, dan format penomoran sesuai Peraturan No. 02 Tahun 2025.`,
+    });
+
+    return {
+      satkerCount: PPDWK_SATKER_LIST.length,
+      letterTypeCount: PPDWK_LETTER_TYPES.length,
+      classificationCount: PPDWK_CLASSIFICATIONS.length,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'system_settings/main');
+  }
+}
 
 export async function bootstrapInitialMasterData(user: UserAccount): Promise<boolean> {
   if (user.role !== 'super_admin') return false;
@@ -234,6 +378,15 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
           });
         }
         await upgradeBatch.commit();
+        const ppDwkSnap = await getDoc(doc(db, 'organizational_units', 'unit_pp_dwk'));
+        if (!ppDwkSnap.exists()) {
+          await syncOfficialPpdwkMasterData(user);
+        }
+        return true;
+      }
+      const ppDwkSnap = await getDoc(doc(db, 'organizational_units', 'unit_pp_dwk'));
+      if (!ppDwkSnap.exists()) {
+        await syncOfficialPpdwkMasterData(user);
         return true;
       }
       return false;
@@ -243,19 +396,19 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
 
     batch.set(doc(db, 'system_settings', 'main'), {
       id: 'main',
-      institutionName: 'Pondok Pesantren Darul Lughah Wal Karomah',
-      institutionShortName: 'PP DWK',
-      institutionAddress: 'Sekretariat Pondok Pesantren Darul Lughah Wal Karomah',
-      institutionPhone: '-',
+      institutionName: PPDWK_OFFICIAL_IDENTITY.institutionName,
+      institutionShortName: PPDWK_OFFICIAL_IDENTITY.institutionShortName,
+      institutionAddress: PPDWK_OFFICIAL_IDENTITY.address,
+      institutionPhone: PPDWK_OFFICIAL_IDENTITY.phone,
       institutionEmail: user.email,
       institutionWebsite: '',
       logoUrl: '/assets/aistudio/logo_890120b2.png',
-      kopHeaderLine1: 'PONDOK PESANTREN DARUL LUGHAH WAL KAROMAH',
-      kopHeaderLine2: 'SEKRETARIAT PUSAT TATA USAHA & KEARSIPAN DIGITAL',
-      kopHeaderLine3: 'Sistem Informasi Manajemen Persuratan dan Arsip Digital (SIMARSIP)',
-      defaultSignatoryName: user.displayName,
-      defaultSignatoryTitle: 'Sekretaris Umum Pondok Pesantren',
-      defaultNumberingPattern: '{NO}/{LEMBAGA}/{KLASIFIKASI}/{ROMAWI}/{TAHUN}',
+      kopHeaderLine1: PPDWK_OFFICIAL_IDENTITY.kopIndonesian,
+      kopHeaderLine2: PPDWK_OFFICIAL_IDENTITY.kopRegion,
+      kopHeaderLine3: PPDWK_OFFICIAL_IDENTITY.kopAddressLine,
+      defaultSignatoryName: PPDWK_OFFICIAL_IDENTITY.kepalaPesantren,
+      defaultSignatoryTitle: PPDWK_OFFICIAL_IDENTITY.kepalaPesantrenTitle,
+      defaultNumberingPattern: PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern,
       aiEnabled: true,
       aiAllowConfidential: false,
       updatedByUid: user.uid,
@@ -264,25 +417,19 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
 
     batch.set(doc(db, 'organizations', 'org_utama'), {
       id: 'org_utama',
-      code: 'PP.DLWK',
-      name: 'Pondok Pesantren Darul Lughah Wal Karomah',
+      code: 'PP.DWK',
+      name: PPDWK_OFFICIAL_IDENTITY.institutionName,
       type: 'pondok_pesantren',
-      address: 'Kompleks Pondok Pesantren Darul Lughah Wal Karomah',
+      address: PPDWK_OFFICIAL_IDENTITY.address,
+      phone: PPDWK_OFFICIAL_IDENTITY.phone,
       email: user.email,
-      headName: user.displayName,
+      headName: PPDWK_OFFICIAL_IDENTITY.kepalaPesantren,
       isActive: true,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
-    const units: Array<{ id: string; code: string; name: string; level: OrganizationalUnit['level'] }> = [
-      { id: 'unit_sekretariat', code: 'SEK', name: 'Sekretariat Pusat', level: 'sekretariat' },
-      { id: 'unit_kepesantrenan', code: 'KPS', name: 'Bidang Kepesantrenan', level: 'bidang' },
-      { id: 'unit_madrasah', code: 'MAD', name: 'Unit Pendidikan Madrasah', level: 'unit_pendidikan' },
-      { id: 'unit_keuangan', code: 'KEU', name: 'Biro Keuangan & Aset', level: 'biro' },
-      { id: 'unit_humas', code: 'HMS', name: 'Divisi Humas & Kerja Sama', level: 'divisi' },
-    ];
-    for (const u of units) {
+    for (const u of PPDWK_SATKER_LIST) {
       batch.set(doc(db, 'organizational_units', u.id), {
         id: u.id,
         orgId: 'org_utama',
@@ -300,6 +447,7 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
         id: lt.id,
         code: lt.code,
         name: lt.name,
+        description: lt.description,
         isActive: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -311,6 +459,7 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
         id: cls.id,
         code: cls.code,
         name: cls.name,
+        description: cls.description,
         activeYears: cls.activeYears,
         inactiveYears: cls.inactiveYears,
         finalAction: cls.finalAction,
@@ -322,9 +471,9 @@ export async function bootstrapInitialMasterData(user: UserAccount): Promise<boo
 
     batch.set(doc(db, 'numbering_formats', 'fmt_standar'), {
       id: 'fmt_standar',
-      name: 'Format Standar Pondok Pesantren',
-      pattern: '{NO}/{LEMBAGA}/{KLASIFIKASI}/{ROMAWI}/{TAHUN}',
-      orgCode: 'PP.DLWK',
+      name: 'Format Resmi PP DWK (Peraturan No. 02 Th. 2025)',
+      pattern: PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern,
+      orgCode: 'PP.DWK',
       resetPolicy: 'per_tahun',
       padDigits: 3,
       isDefault: true,
@@ -414,10 +563,52 @@ export async function fetchAllAppData(user: UserAccount) {
   }
 
   const dispRef = collection(db, 'dispositions');
-  const dispQuery =
-    user.role === 'super_admin' || user.role === 'admin_persuratan' || user.role === 'pimpinan'
-      ? query(dispRef, orderBy('createdAt', 'desc'), limit(200))
-      : query(dispRef, where('toUid', '==', user.uid), limit(150));
+  const isFullDispViewer =
+    user.role === 'super_admin' || user.role === 'admin_persuratan' || user.role === 'pimpinan';
+
+  const fetchDispositions = async (): Promise<Disposition[]> => {
+    if (isFullDispViewer) {
+      const snap = await safeGet(
+        getDocs(query(dispRef, orderBy('createdAt', 'desc'), limit(200))),
+        OperationType.LIST,
+        'dispositions'
+      );
+      return snap.docs.map((d) => d.data() as Disposition);
+    }
+    const queries = [
+      safeGet(
+        getDocs(query(dispRef, where('fromUid', '==', user.uid), limit(150))),
+        OperationType.LIST,
+        'dispositions'
+      ),
+      safeGet(
+        getDocs(query(dispRef, where('toUid', '==', user.uid), limit(150))),
+        OperationType.LIST,
+        'dispositions'
+      ),
+    ];
+    if (user.unitId) {
+      queries.push(
+        safeGet(
+          getDocs(query(dispRef, where('toUnitId', '==', user.unitId), limit(150))),
+          OperationType.LIST,
+          'dispositions'
+        )
+      );
+    }
+    const snaps = await Promise.all(queries);
+    const merged = new Map<string, Disposition>();
+    for (const snap of snaps) {
+      for (const docSnap of snap.docs) {
+        merged.set(docSnap.id, docSnap.data() as Disposition);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) => {
+      const ta = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+      const tb = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+  };
 
   const auditQuery =
     user.role === 'super_admin' || user.role === 'admin_persuratan' || user.role === 'pimpinan'
@@ -435,7 +626,7 @@ export async function fetchAllAppData(user: UserAccount) {
     dirSnap,
     archivesSnap,
     docsSnap,
-    dispSnap,
+    dispositionsList,
     auditSnap,
     backupSnap,
     usersSnap,
@@ -450,7 +641,7 @@ export async function fetchAllAppData(user: UserAccount) {
     safeGet(getDocs(query(collection(db, 'user_directory'), limit(200))), OperationType.LIST, 'user_directory'),
     archivesQuery ? safeGet(getDocs(archivesQuery), OperationType.LIST, 'archives') : Promise.resolve(null),
     docsQuery ? safeGet(getDocs(docsQuery), OperationType.LIST, 'archive_documents') : Promise.resolve(null),
-    safeGet(getDocs(dispQuery), OperationType.LIST, 'dispositions'),
+    fetchDispositions(),
     safeGet(getDocs(auditQuery), OperationType.LIST, 'audit_logs'),
     user.role === 'super_admin' || user.role === 'admin_persuratan'
       ? safeGet(getDocs(query(collection(db, 'backup_history'), orderBy('createdAt', 'desc'), limit(50))), OperationType.LIST, 'backup_history')
@@ -471,7 +662,7 @@ export async function fetchAllAppData(user: UserAccount) {
     userDirectory: dirSnap.docs.map((d) => d.data() as UserDirectoryEntry),
     archives: archivesSnap ? archivesSnap.docs.map((d) => d.data() as ArchiveRecord) : [],
     documents: docsSnap ? docsSnap.docs.map((d) => d.data() as ArchiveDocument) : [],
-    dispositions: dispSnap.docs.map((d) => d.data() as Disposition),
+    dispositions: dispositionsList,
     auditLogs: auditSnap.docs.map((d) => d.data() as AuditLogEntry),
     backupHistory: backupSnap ? backupSnap.docs.map((d) => d.data() as BackupHistoryEntry) : [],
     users: usersSnap ? usersSnap.docs.map((d) => d.data() as UserAccount) : [],
@@ -486,6 +677,8 @@ export async function issueAutomaticLetterNumber(params: {
   unitId?: string;
   typeCode: string;
   classCode: string;
+  objectCode?: 'A' | 'B';
+  perihalCode?: '01' | '02' | '03';
   year: number;
   month: number;
   status: 'terbit' | 'reservasi';
@@ -513,10 +706,12 @@ export async function issueAutomaticLetterNumber(params: {
       const letterNumber = compileLetterNumberPattern(params.format.pattern, {
         seq: nextNum,
         padDigits: params.format.padDigits,
-        orgCode: params.orgCode || params.format.orgCode || 'PP.DLWK',
+        orgCode: params.orgCode || params.format.orgCode || 'PP.DWK',
         unitCode: params.unitCode,
         typeCode: params.typeCode,
         classCode: params.classCode,
+        objectCode: params.objectCode || 'A',
+        perihalCode: params.perihalCode || '03',
         month: params.month,
         year: params.year,
       });
@@ -801,6 +996,53 @@ export async function createDispositionRecord(
       entityType: 'dispositions',
       entityId: id,
       summary: `Mendisposisikan surat ${input.letterNumber} kepada ${input.toName} (${input.toUnitName})`,
+    });
+    return payload as unknown as Disposition;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `dispositions/${id}`);
+  }
+}
+
+export async function submitLetterToSatker(params: {
+  sender: UserAccount;
+  archive: ArchiveRecord;
+  targetUnit: OrganizationalUnit;
+  targetUser?: UserDirectoryEntry | null;
+  purpose: string;
+  dueDate?: string;
+}): Promise<Disposition> {
+  const { sender, archive, targetUnit, targetUser, purpose, dueDate } = params;
+  const id = generateDocId('sub');
+  const toUid = targetUser?.uid || sender.uid;
+  const toName = targetUser?.displayName || `Kepala ${targetUnit.name}`;
+
+  const payload = cleanPayload({
+    id,
+    archiveId: archive.id,
+    letterNumber: clampStr(archive.letterNumber || '-', 160),
+    letterSubject: clampStr(archive.subject || 'Pengajuan Surat', 400),
+    fromUid: sender.uid,
+    fromName: clampStr(sender.displayName, 120),
+    toUid,
+    toName: clampStr(toName, 120),
+    toUnitId: targetUnit.id,
+    toUnitName: clampStr(`${targetUnit.name} (${targetUnit.code})`, 180),
+    instruction: clampStr(purpose, 1000),
+    dispositionDate: todayJakartaIso(),
+    dueDate: dueDate || undefined,
+    status: 'menunggu' as const,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await setDoc(doc(db, 'dispositions', id), payload);
+    await logAudit({
+      actor: sender,
+      action: 'AJUKAN_SURAT_SATKER',
+      entityType: 'dispositions',
+      entityId: id,
+      summary: `Mengajukan surat ${archive.letterNumber} ke ${targetUnit.code} (${targetUnit.name}) — ${purpose.slice(0, 140)}`,
     });
     return payload as unknown as Disposition;
   } catch (err) {

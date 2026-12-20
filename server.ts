@@ -505,6 +505,22 @@ async function startServer() {
             ? ({ type: 'document', mime_type: 'application/pdf', data: base64Data } as const)
             : ({ type: 'image', mime_type: mimeType, data: base64Data } as const);
 
+        const institutionName = String(req.body?.institutionName || 'Pondok Pesantren Darul Lughah Wal Karomah').slice(0, 180);
+        const availableTypes = String(req.body?.availableTypes || '').slice(0, 800);
+        const availableClasses = String(req.body?.availableClasses || '').slice(0, 800);
+        const availableUnits = String(req.body?.availableUnits || '').slice(0, 800);
+
+        const contextLines = [
+          `Nama lembaga pengguna sistem: ${institutionName}.`,
+          'Tentukan field "direction": isi "outgoing" jika kop/pengirim surat berasal dari lembaga pengguna, atau "incoming" jika surat ditujukan kepada lembaga pengguna. Jika tidak yakin, isi "".',
+          availableTypes ? `Daftar jenis surat yang tersedia (pilih paling cocok untuk suggestedTypeName): ${availableTypes}.` : '',
+          availableClasses ? `Daftar kode klasifikasi yang tersedia (pilih kodenya saja untuk suggestedClassificationCode): ${availableClasses}.` : '',
+          availableUnits ? `Daftar unit kerja yang tersedia (pilih kodenya saja untuk suggestedUnitCode): ${availableUnits}.` : '',
+          'Tentukan "suggestedPriority": salah satu dari "biasa", "penting", "segera", "sangat_segera".',
+        ]
+          .filter(Boolean)
+          .join('\n');
+
         const interaction = await ai.interactions.create({
           model: 'gemini-4-hydrogen',
           store: false,
@@ -514,7 +530,7 @@ async function startServer() {
             inputBlock,
             {
               type: 'text',
-              text: 'Analisis dokumen surat ini dan ekstrak nomor surat, tanggal surat (format YYYY-MM-DD jika bisa dideteksi), perihal, nama pengirim, instansi pengirim, nama penerima, instansi tujuan, saran jenis surat (misal Surat Undangan, Surat Edaran, Surat Keputusan, Surat Permohonan, dll), saran kode klasifikasi singkat, maksimal 5 kata kunci tag, ringkasan 2 kalimat isi surat, serta kutipan teks OCR penting untuk indeks pencarian.',
+              text: `${contextLines}\n\nAnalisis dokumen surat ini dan ekstrak nomor surat (letterNumber), tanggal surat (letterDate format YYYY-MM-DD jika terdeteksi), perihal (subject), nama pengirim (senderName), instansi pengirim (senderInstitution), nama penerima/tujuan (recipientName), instansi tujuan (recipientInstitution), nama penandatangan (signerName), arah surat (direction), saran jenis surat (suggestedTypeName), saran kode klasifikasi (suggestedClassificationCode), saran kode unit kerja (suggestedUnitCode), saran tingkat kepentingan (suggestedPriority), maksimal 5 kata kunci tag (suggestedTags), ringkasan 2 kalimat isi surat (summary), serta kutipan teks OCR penting untuk indeks pencarian (ocrTextExcerpt).`,
             },
           ],
           response_format: {
@@ -523,6 +539,7 @@ async function startServer() {
             schema: {
               type: 'object',
               properties: {
+                direction: { type: 'string' },
                 letterNumber: { type: 'string' },
                 letterDate: { type: 'string' },
                 subject: { type: 'string' },
@@ -530,8 +547,11 @@ async function startServer() {
                 senderInstitution: { type: 'string' },
                 recipientName: { type: 'string' },
                 recipientInstitution: { type: 'string' },
+                signerName: { type: 'string' },
                 suggestedTypeName: { type: 'string' },
                 suggestedClassificationCode: { type: 'string' },
+                suggestedUnitCode: { type: 'string' },
+                suggestedPriority: { type: 'string' },
                 suggestedTags: { type: 'array', items: { type: 'string' } },
                 summary: { type: 'string' },
                 ocrTextExcerpt: { type: 'string' },
@@ -547,6 +567,212 @@ async function startServer() {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Gagal memproses dokumen dengan AI.';
         return res.status(502).json({ error: `Kesalahan layanan AI: ${message}` });
+      }
+    }
+  );
+
+  // Helper to normalize Indonesian WhatsApp numbers (08xx -> 628xx)
+  function normalizeWaPhone(raw: unknown): string {
+    const digits = String(raw || '').replace(/[^\d]/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('62')) return digits.length >= 10 ? digits : '';
+    if (digits.startsWith('0')) {
+      const converted = `62${digits.slice(1)}`;
+      return converted.length >= 10 ? converted : '';
+    }
+    if (digits.startsWith('8')) {
+      const converted = `62${digits}`;
+      return converted.length >= 10 ? converted : '';
+    }
+    return digits.length >= 10 ? digits : '';
+  }
+
+  function buildWaMeUrl(phone: string, text: string): string {
+    const clean = normalizeWaPhone(phone);
+    if (!clean) return `https://wa.me/?text=${encodeURIComponent(text)}`;
+    return `https://wa.me/${clean}?text=${encodeURIComponent(text)}`;
+  }
+
+  function getWaGatewayConfig(): { configured: boolean; token: string; apiUrl: string; provider: string } {
+    const token = process.env.WA_API_TOKEN?.trim() || '';
+    const apiUrl = process.env.WA_API_URL?.trim() || '';
+    if (!token || !apiUrl) {
+      return {
+        configured: false,
+        token: '',
+        apiUrl: '',
+        provider: 'Link Langsung WhatsApp (wa.me)',
+      };
+    }
+    try {
+      const parsed = new URL(apiUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return {
+          configured: false,
+          token: '',
+          apiUrl: '',
+          provider: 'Link Langsung WhatsApp (wa.me)',
+        };
+      }
+      return {
+        configured: true,
+        token,
+        apiUrl: parsed.toString(),
+        provider: `Gateway Otomatis (${parsed.hostname})`,
+      };
+    } catch {
+      return {
+        configured: false,
+        token: '',
+        apiUrl: '',
+        provider: 'Link Langsung WhatsApp (wa.me)',
+      };
+    }
+  }
+
+  async function sendViaWaGateway(targetPhone: string, message: string): Promise<{ ok: boolean; error?: string }> {
+    const cfg = getWaGatewayConfig();
+    if (!cfg.configured) {
+      return { ok: false, error: 'WA_API_TOKEN atau WA_API_URL belum dikonfigurasi di server.' };
+    }
+    const clean = normalizeWaPhone(targetPhone);
+    if (!clean) return { ok: false, error: 'Nomor WhatsApp tujuan tidak valid atau kosong.' };
+    try {
+      const response = await fetch(cfg.apiUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: cfg.token,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          target: clean,
+          message,
+          countryCode: '62',
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        return { ok: false, error: `Gateway HTTP ${response.status}: ${errText.slice(0, 120)}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Gagal menghubungi gateway WA.' };
+    }
+  }
+
+  // WhatsApp gateway status (no secrets exposed)
+  app.get('/api/notifications/whatsapp/status', requireFirebaseAuth, (_req, res) => {
+    const cfg = getWaGatewayConfig();
+    return res.json({ configured: cfg.configured, provider: cfg.provider });
+  });
+
+  // Send letter submission notifications via WhatsApp to BOTH recipient and sender
+  app.post(
+    '/api/notifications/whatsapp/send',
+    requireFirebaseAuth,
+    rateLimit(30, 60_000),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const body = req.body || {};
+        const institutionName = String(
+          body.institutionName || 'Pondok Pesantren Darul Lughah Wal Karomah'
+        ).slice(0, 160);
+        const letterNumber = String(body.letterNumber || '-').slice(0, 160);
+        const subject = String(body.subject || '-').slice(0, 300);
+        const purpose = String(body.purpose || '-').slice(0, 800);
+        const senderName = String(body.senderName || req.firebaseUser?.name || 'Pengirim').slice(0, 120);
+        const senderUnit = String(body.senderUnit || '-').slice(0, 160);
+        const senderPhone = normalizeWaPhone(body.senderPhone);
+        const recipientName = String(body.recipientName || 'Penerima').slice(0, 120);
+        const recipientUnit = String(body.recipientUnit || '-').slice(0, 160);
+        const recipientPhone = normalizeWaPhone(body.recipientPhone);
+        const priority = String(body.priority || 'Biasa').slice(0, 40);
+        const dueDate = String(body.dueDate || '').slice(0, 32);
+        const archiveLink = String(body.archiveLink || '').slice(0, 300);
+
+        const recipientMessage = [
+          `*NOTIFIKASI PENGAJUAN SURAT — SI ARSIP*`,
+          `_${institutionName}_`,
+          ``,
+          `Assalamu'alaikum Wr. Wb.`,
+          `Terdapat pengajuan surat baru untuk *${recipientUnit}* (${recipientName}):`,
+          ``,
+          `• *No. Surat:* ${letterNumber}`,
+          `• *Perihal:* ${subject}`,
+          `• *Pengirim:* ${senderName} (${senderUnit})`,
+          `• *Sifat:* ${priority}`,
+          dueDate ? `• *Batas Tindak Lanjut:* ${dueDate}` : '',
+          `• *Maksud & Tujuan:* ${purpose}`,
+          archiveLink ? `\nBuka dokumen: ${archiveLink}` : '',
+          ``,
+          `Mohon berkenan memeriksa dan menindaklanjuti melalui sistem SI ARSIP. Wassalamu'alaikum Wr. Wb.`,
+        ]
+          .filter((l) => typeof l === 'string')
+          .join('\n')
+          .replace(/\n{3,}/g, '\n\n');
+
+        const senderMessage = [
+          `*BUKTI PENGAJUAN SURAT — SI ARSIP*`,
+          `_${institutionName}_`,
+          ``,
+          `Assalamu'alaikum Wr. Wb.`,
+          `Pengajuan surat Anda telah tercatat di sistem dan diteruskan ke tujuan:`,
+          ``,
+          `• *No. Surat:* ${letterNumber}`,
+          `• *Perihal:* ${subject}`,
+          `• *Tujuan:* ${recipientUnit} (${recipientName})`,
+          `• *Maksud & Tujuan:* ${purpose}`,
+          `• *Status:* Menunggu Pemeriksaan / Tindak Lanjut`,
+          archiveLink ? `\nPantau status: ${archiveLink}` : '',
+          ``,
+          `Terima kasih. Wassalamu'alaikum Wr. Wb.`,
+        ]
+          .filter((l) => l !== undefined)
+          .join('\n')
+          .replace(/\n{3,}/g, '\n\n');
+
+        const recipientWaUrl = buildWaMeUrl(recipientPhone, recipientMessage);
+        const senderWaUrl = buildWaMeUrl(senderPhone, senderMessage);
+        const gatewayConfigured = getWaGatewayConfig().configured;
+
+        if (!gatewayConfigured) {
+          return res.json({
+            configured: false,
+            recipientResult: { ok: false, reason: 'gateway_not_configured' },
+            senderResult: { ok: false, reason: 'gateway_not_configured' },
+            recipientPhone,
+            senderPhone,
+            recipientMessage,
+            senderMessage,
+            recipientWaUrl,
+            senderWaUrl,
+          });
+        }
+
+        const [recipientResult, senderResult] = await Promise.all([
+          recipientPhone
+            ? sendViaWaGateway(recipientPhone, recipientMessage)
+            : Promise.resolve({ ok: false, error: 'Nomor WA penerima belum diatur.' }),
+          senderPhone
+            ? sendViaWaGateway(senderPhone, senderMessage)
+            : Promise.resolve({ ok: false, error: 'Nomor WA pengirim belum diatur.' }),
+        ]);
+
+        return res.json({
+          configured: true,
+          recipientResult,
+          senderResult,
+          recipientPhone,
+          senderPhone,
+          recipientMessage,
+          senderMessage,
+          recipientWaUrl,
+          senderWaUrl,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Gagal memproses notifikasi WhatsApp.';
+        return res.status(500).json({ error: message });
       }
     }
   );

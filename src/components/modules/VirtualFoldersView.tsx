@@ -8,6 +8,10 @@ interface VirtualFoldersViewProps {
   onOpenArchive: (archive: ArchiveRecord) => void;
 }
 
+/**
+ * Struktur Folder Arsip Digital sesuai Pasal 14 Peraturan Kepala Pesantren No. 02 Tahun 2025:
+ * Local Disk (E)\Pengarsipan {Tahun}\Naskah Masuk | Naskah Keluar\{Satker / Unit}\{Jenis Surat}
+ */
 export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersViewProps) {
   const active = useMemo(
     () => archives.filter((a) => a.lifecycleStatus !== 'sampah'),
@@ -15,8 +19,8 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
   );
 
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
-  const [selectedUnit, setSelectedUnit] = useState<string | null>(null);
   const [selectedDirection, setSelectedDirection] = useState<'incoming' | 'outgoing' | null>(null);
+  const [selectedUnit, setSelectedUnit] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState<string | null>(null);
 
   const years = useMemo(() => {
@@ -29,65 +33,69 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
 
   const effectiveYear = selectedYear ?? years[0]?.[0] ?? null;
 
-  const unitsInYear = useMemo(() => {
+  const directionsInYear = useMemo(() => {
     if (!effectiveYear) return [];
-    const map = new Map<string, number>();
-    for (const a of active.filter((x) => x.year === effectiveYear)) {
-      map.set(a.unitName, (map.get(a.unitName) || 0) + 1);
-    }
-    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [active, effectiveYear]);
-
-  const directionsInUnit = useMemo(() => {
-    if (!effectiveYear || !selectedUnit) return [];
-    const base = active.filter((x) => x.year === effectiveYear && x.unitName === selectedUnit);
+    const base = active.filter((x) => x.year === effectiveYear);
     return [
       {
         key: 'incoming' as const,
-        label: 'Surat Masuk',
+        label: 'Naskah Masuk',
         count: base.filter((x) => x.direction === 'incoming').length,
       },
       {
         key: 'outgoing' as const,
-        label: 'Surat Keluar',
+        label: 'Naskah Keluar',
         count: base.filter((x) => x.direction === 'outgoing').length,
       },
     ];
-  }, [active, effectiveYear, selectedUnit]);
+  }, [active, effectiveYear]);
 
-  const typesInDirection = useMemo(() => {
-    if (!effectiveYear || !selectedUnit || !selectedDirection) return [];
+  const unitsInDirection = useMemo(() => {
+    if (!effectiveYear || !selectedDirection) return [];
+    const map = new Map<string, number>();
+    for (const a of active.filter(
+      (x) => x.year === effectiveYear && x.direction === selectedDirection
+    )) {
+      map.set(a.unitName, (map.get(a.unitName) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [active, effectiveYear, selectedDirection]);
+
+  const typesInUnit = useMemo(() => {
+    if (!effectiveYear || !selectedDirection || !selectedUnit) return [];
     const map = new Map<string, number>();
     for (const a of active.filter(
       (x) =>
         x.year === effectiveYear &&
-        x.unitName === selectedUnit &&
-        x.direction === selectedDirection
+        x.direction === selectedDirection &&
+        x.unitName === selectedUnit
     )) {
       map.set(a.letterTypeName, (map.get(a.letterTypeName) || 0) + 1);
     }
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [active, effectiveYear, selectedUnit, selectedDirection]);
+  }, [active, effectiveYear, selectedDirection, selectedUnit]);
 
   const matchingFiles = useMemo(() => {
+    if (!effectiveYear || !selectedDirection) return [];
     return active.filter((a) => {
-      if (effectiveYear && a.year !== effectiveYear) return false;
+      if (a.year !== effectiveYear) return false;
+      if (a.direction !== selectedDirection) return false;
       if (selectedUnit && a.unitName !== selectedUnit) return false;
-      if (selectedDirection && a.direction !== selectedDirection) return false;
       if (selectedType && a.letterTypeName !== selectedType) return false;
-      return Boolean(selectedUnit);
+      return true;
     });
-  }, [active, effectiveYear, selectedUnit, selectedDirection, selectedType]);
+  }, [active, effectiveYear, selectedDirection, selectedUnit, selectedType]);
 
   return (
     <div className="space-y-4">
       <div>
         <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-          Folder Arsip Virtual Otomatis
+          Folder Arsip Digital (Standar Pasal 14)
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Struktur folder dibentuk otomatis dari metadata (Tahun → Unit Kerja → Surat Masuk/Keluar →
-          Jenis Surat) tanpa menggandakan file.
+          Struktur otomatis sesuai Pedoman Administrasi 2025: Pengarsipan {'{Tahun}'} → Naskah Masuk
+          / Naskah Keluar → Satker / Unit → Jenis Surat. Scan PDF untuk naskah kertas dan JPG untuk
+          media lain.
         </p>
       </div>
 
@@ -96,13 +104,13 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
         <button
           type="button"
           onClick={() => {
-            setSelectedUnit(null);
             setSelectedDirection(null);
+            setSelectedUnit(null);
             setSelectedType(null);
           }}
-          className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+          className="font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer font-mono"
         >
-          Arsip Pusat
+          Local Disk (E)
         </button>
         {effectiveYear && (
           <>
@@ -110,28 +118,13 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
             <button
               type="button"
               onClick={() => {
+                setSelectedDirection(null);
                 setSelectedUnit(null);
-                setSelectedDirection(null);
                 setSelectedType(null);
               }}
               className="font-medium hover:underline cursor-pointer"
             >
-              {effectiveYear}
-            </button>
-          </>
-        )}
-        {selectedUnit && (
-          <>
-            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDirection(null);
-                setSelectedType(null);
-              }}
-              className="font-medium hover:underline cursor-pointer"
-            >
-              {selectedUnit}
+              Pengarsipan {effectiveYear}
             </button>
           </>
         )}
@@ -140,10 +133,25 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
             <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
             <button
               type="button"
+              onClick={() => {
+                setSelectedUnit(null);
+                setSelectedType(null);
+              }}
+              className="font-medium hover:underline cursor-pointer"
+            >
+              {selectedDirection === 'incoming' ? 'Naskah Masuk' : 'Naskah Keluar'}
+            </button>
+          </>
+        )}
+        {selectedUnit && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+            <button
+              type="button"
               onClick={() => setSelectedType(null)}
               className="font-medium hover:underline cursor-pointer"
             >
-              {selectedDirection === 'incoming' ? 'Surat Masuk' : 'Surat Keluar'}
+              {selectedUnit}
             </button>
           </>
         )}
@@ -160,7 +168,7 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
         <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4">
           <div className="space-y-1">
             <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              1. Pilih Tahun
+              1. Tahun Pengarsipan
             </p>
             <div className="flex flex-wrap gap-1.5">
               {years.map(([y, count]) => (
@@ -169,8 +177,8 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
                   type="button"
                   onClick={() => {
                     setSelectedYear(y);
-                    setSelectedUnit(null);
                     setSelectedDirection(null);
+                    setSelectedUnit(null);
                     setSelectedType(null);
                   }}
                   className={`px-3 py-1.5 text-xs font-mono font-medium rounded-lg border cursor-pointer ${
@@ -179,7 +187,7 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
                       : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700'
                   }`}
                 >
-                  {y} ({count})
+                  Pengarsipan {y} ({count})
                 </button>
               ))}
             </div>
@@ -187,57 +195,57 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
 
           <div className="space-y-1.5">
             <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-              2. Lembaga / Unit Kerja
+              2. Naskah Masuk / Keluar
             </p>
-            {unitsInYear.map(([uName, count]) => (
-              <div key={uName} className="space-y-1">
+            {directionsInYear.map((dir) => (
+              <div key={dir.key} className="space-y-1">
                 <button
                   type="button"
                   onClick={() => {
-                    setSelectedUnit(uName);
-                    setSelectedDirection(null);
+                    setSelectedDirection(dir.key);
+                    setSelectedUnit(null);
                     setSelectedType(null);
                   }}
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium cursor-pointer ${
-                    selectedUnit === uName
+                    selectedDirection === dir.key
                       ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                   }`}
                 >
                   <span className="flex items-center gap-2 truncate">
-                    {selectedUnit === uName ? (
+                    {selectedDirection === dir.key ? (
                       <FolderOpen className="w-4 h-4 text-emerald-700 shrink-0" />
                     ) : (
                       <Folder className="w-4 h-4 text-slate-400 shrink-0" />
                     )}
-                    <span className="truncate">{uName}</span>
+                    <span className="truncate">{dir.label}</span>
                   </span>
-                  <span className="font-mono tabular-nums text-slate-400">{count}</span>
+                  <span className="font-mono tabular-nums text-slate-400">{dir.count}</span>
                 </button>
 
-                {selectedUnit === uName && (
+                {selectedDirection === dir.key && (
                   <div className="pl-5 space-y-1">
-                    {directionsInUnit.map((dir) => (
-                      <div key={dir.key} className="space-y-1">
+                    {unitsInDirection.map(([uName, uCount]) => (
+                      <div key={uName} className="space-y-1">
                         <button
                           type="button"
                           onClick={() => {
-                            setSelectedDirection(dir.key);
+                            setSelectedUnit(uName);
                             setSelectedType(null);
                           }}
                           className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs cursor-pointer ${
-                            selectedDirection === dir.key
+                            selectedUnit === uName
                               ? 'bg-slate-100 dark:bg-slate-800 font-semibold'
                               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'
                           }`}
                         >
-                          <span>{dir.label}</span>
-                          <span className="font-mono tabular-nums text-slate-400">{dir.count}</span>
+                          <span className="truncate">{uName}</span>
+                          <span className="font-mono tabular-nums text-slate-400">{uCount}</span>
                         </button>
 
-                        {selectedDirection === dir.key && (
+                        {selectedUnit === uName && (
                           <div className="pl-4 space-y-0.5">
-                            {typesInDirection.map(([tName, tCount]) => (
+                            {typesInUnit.map(([tName, tCount]) => (
                               <button
                                 key={tName}
                                 type="button"
@@ -265,9 +273,10 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
 
         {/* Right Content Column */}
         <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          {!selectedUnit ? (
+          {!selectedDirection ? (
             <div className="py-16 text-center text-xs text-slate-500">
-              Pilih folder unit kerja di sebelah kiri untuk menelusuri isi arsip.
+              Pilih folder <strong>Naskah Masuk</strong> atau <strong>Naskah Keluar</strong> di
+              sebelah kiri untuk menelusuri isi arsip sesuai standar Pasal 14.
             </div>
           ) : matchingFiles.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500">
@@ -290,7 +299,7 @@ export function VirtualFoldersView({ archives, onOpenArchive }: VirtualFoldersVi
                       </p>
                       <p className="text-xs text-slate-500 truncate">
                         <span className="font-mono">{item.letterNumber}</span> · {item.letterTypeName} ·{' '}
-                        {item.archiveUid}
+                        {item.unitName}
                       </p>
                     </div>
                   </div>

@@ -121,6 +121,7 @@ export async function getAiStatus(): Promise<{ configured: boolean; model: strin
 }
 
 export interface AiExtractedLetter {
+  direction?: 'incoming' | 'outgoing' | '';
   letterNumber?: string;
   letterDate?: string;
   subject?: string;
@@ -128,17 +129,34 @@ export interface AiExtractedLetter {
   senderInstitution?: string;
   recipientName?: string;
   recipientInstitution?: string;
+  signerName?: string;
   suggestedTypeName?: string;
   suggestedClassificationCode?: string;
+  suggestedUnitCode?: string;
+  suggestedPriority?: 'biasa' | 'penting' | 'segera' | 'sangat_segera' | '';
   suggestedTags?: string[];
   summary?: string;
   ocrTextExcerpt?: string;
 }
 
-export async function extractLetterWithAi(file: File): Promise<AiExtractedLetter> {
+export interface AiExtractContext {
+  institutionName?: string;
+  availableTypes?: string;
+  availableClasses?: string;
+  availableUnits?: string;
+}
+
+export async function extractLetterWithAi(
+  file: File,
+  context?: AiExtractContext
+): Promise<AiExtractedLetter> {
   const token = await getBearerToken();
   const formData = new FormData();
   formData.append('file', file);
+  if (context?.institutionName) formData.append('institutionName', context.institutionName);
+  if (context?.availableTypes) formData.append('availableTypes', context.availableTypes);
+  if (context?.availableClasses) formData.append('availableClasses', context.availableClasses);
+  if (context?.availableUnits) formData.append('availableUnits', context.availableUnits);
   const res = await fetch('/api/ai/extract-letter', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
@@ -197,4 +215,153 @@ export async function restoreBackupZip(file: File): Promise<{
     throw new Error(data.error || 'Gagal membaca paket backup.');
   }
   return data;
+}
+
+export interface WaNotificationPayload {
+  institutionName?: string;
+  letterNumber: string;
+  subject: string;
+  purpose: string;
+  senderName: string;
+  senderUnit: string;
+  senderPhone?: string;
+  recipientName: string;
+  recipientUnit: string;
+  recipientPhone?: string;
+  priority?: string;
+  dueDate?: string;
+  archiveLink?: string;
+}
+
+export interface WaNotificationResponse {
+  configured: boolean;
+  recipientResult: { ok: boolean; error?: string; reason?: string };
+  senderResult: { ok: boolean; error?: string; reason?: string };
+  recipientPhone: string;
+  senderPhone: string;
+  recipientMessage: string;
+  senderMessage: string;
+  recipientWaUrl: string;
+  senderWaUrl: string;
+}
+
+export async function getWhatsAppStatus(): Promise<{ configured: boolean; provider: string }> {
+  try {
+    const token = await getBearerToken();
+    const res = await fetch('/api/notifications/whatsapp/status', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return { configured: false, provider: 'Link Langsung WhatsApp (wa.me)' };
+    return res.json();
+  } catch {
+    return { configured: false, provider: 'Link Langsung WhatsApp (wa.me)' };
+  }
+}
+
+function normalizeClientWaPhone(raw: string | undefined): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('62')) return digits.length >= 10 ? digits : '';
+  if (digits.startsWith('0')) {
+    const converted = `62${digits.slice(1)}`;
+    return converted.length >= 10 ? converted : '';
+  }
+  if (digits.startsWith('8')) {
+    const converted = `62${digits}`;
+    return converted.length >= 10 ? converted : '';
+  }
+  return digits.length >= 10 ? digits : '';
+}
+
+function buildClientWaMeUrl(phone: string, text: string): string {
+  const clean = normalizeClientWaPhone(phone);
+  return clean
+    ? `https://wa.me/${clean}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/?text=${encodeURIComponent(text)}`;
+}
+
+function buildLocalWaFallback(payload: WaNotificationPayload): WaNotificationResponse {
+  const institutionName =
+    payload.institutionName || 'Pondok Pesantren Darul Lughah Wal Karomah';
+  const recipientPhone = normalizeClientWaPhone(payload.recipientPhone);
+  const senderPhone = normalizeClientWaPhone(payload.senderPhone);
+
+  const recipientMessage = [
+    `*NOTIFIKASI PENGAJUAN SURAT — SI ARSIP*`,
+    `_${institutionName}_`,
+    ``,
+    `Assalamu'alaikum Wr. Wb.`,
+    `Terdapat pengajuan surat baru untuk *${payload.recipientUnit}* (${payload.recipientName}):`,
+    ``,
+    `• *No. Surat:* ${payload.letterNumber}`,
+    `• *Perihal:* ${payload.subject}`,
+    `• *Pengirim:* ${payload.senderName} (${payload.senderUnit})`,
+    `• *Sifat:* ${payload.priority || 'Biasa'}`,
+    payload.dueDate ? `• *Batas Tindak Lanjut:* ${payload.dueDate}` : '',
+    `• *Maksud & Tujuan:* ${payload.purpose}`,
+    payload.archiveLink ? `\nBuka dokumen: ${payload.archiveLink}` : '',
+    ``,
+    `Mohon berkenan memeriksa dan menindaklanjuti melalui sistem SI ARSIP. Wassalamu'alaikum Wr. Wb.`,
+  ]
+    .filter((l) => typeof l === 'string')
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+
+  const senderMessage = [
+    `*BUKTI PENGAJUAN SURAT — SI ARSIP*`,
+    `_${institutionName}_`,
+    ``,
+    `Assalamu'alaikum Wr. Wb.`,
+    `Pengajuan surat Anda telah tercatat di sistem dan diteruskan ke tujuan:`,
+    ``,
+    `• *No. Surat:* ${payload.letterNumber}`,
+    `• *Perihal:* ${payload.subject}`,
+    `• *Tujuan:* ${payload.recipientUnit} (${payload.recipientName})`,
+    `• *Maksud & Tujuan:* ${payload.purpose}`,
+    `• *Status:* Menunggu Pemeriksaan / Tindak Lanjut`,
+    payload.archiveLink ? `\nPantau status: ${payload.archiveLink}` : '',
+    ``,
+    `Terima kasih. Wassalamu'alaikum Wr. Wb.`,
+  ]
+    .filter((l) => typeof l === 'string')
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+
+  return {
+    configured: false,
+    recipientResult: { ok: false, reason: 'gateway_not_configured' },
+    senderResult: { ok: false, reason: 'gateway_not_configured' },
+    recipientPhone,
+    senderPhone,
+    recipientMessage,
+    senderMessage,
+    recipientWaUrl: buildClientWaMeUrl(recipientPhone, recipientMessage),
+    senderWaUrl: buildClientWaMeUrl(senderPhone, senderMessage),
+  };
+}
+
+export async function sendWhatsAppSubmissionNotifications(
+  payload: WaNotificationPayload
+): Promise<WaNotificationResponse> {
+  try {
+    const token = await getBearerToken();
+    const res = await fetch('/api/notifications/whatsapp/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      return buildLocalWaFallback(payload);
+    }
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data.recipientWaUrl !== 'string') {
+      return buildLocalWaFallback(payload);
+    }
+    return data as WaNotificationResponse;
+  } catch {
+    return buildLocalWaFallback(payload);
+  }
 }

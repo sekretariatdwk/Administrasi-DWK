@@ -108,10 +108,11 @@ service cloud.firestore {
 
     function isValidUserDirectory(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'jabatan', 'role', 'status', 'unitId', 'unitName', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'jabatan', 'phone', 'role', 'status', 'unitId', 'unitName', 'updatedAt'])
         && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && (!('jabatan' in data) || (data.jabatan is string && data.jabatan.size() <= 120))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
         && data.role in ['super_admin', 'admin_persuratan', 'operator', 'pimpinan', 'viewer']
         && data.status in ['pending', 'active', 'disabled']
         && (!('unitId' in data) || (data.unitId is string && data.unitId.size() <= 128))
@@ -137,7 +138,7 @@ service cloud.firestore {
 
     function isValidUnit(data) {
       return data.keys().hasAll(['id', 'orgId', 'code', 'name', 'level', 'isActive', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'orgId', 'parentId', 'code', 'name', 'level', 'headName', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'parentId', 'code', 'name', 'level', 'headName', 'whatsapp', 'isActive', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.orgId)
         && (!('parentId' in data) || (data.parentId is string && data.parentId.size() <= 128))
@@ -145,6 +146,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
         && data.level in ['biro', 'bidang', 'divisi', 'unit_pendidikan', 'sekretariat', 'lainnya']
         && (!('headName' in data) || (data.headName is string && data.headName.size() <= 120))
+        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 40))
         && data.isActive is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -505,7 +507,7 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().role == existing().role
             && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'jabatan', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'jabatan', 'phone', 'updatedAt'])
           )
         );
       allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
@@ -807,7 +809,11 @@ service cloud.firestore {
         || isPimpinan()
         || (
           isActiveUser()
-          && (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid)
+          && (
+            existing().toUid == request.auth.uid
+            || existing().fromUid == request.auth.uid
+            || (hasUserDoc() && 'unitId' in currentUserData() && existing().toUnitId == currentUserData().unitId)
+          )
         );
       allow create: if isValidId(dispId)
         && (isAdminPersuratan() || isPimpinan() || userRole() == 'operator')
