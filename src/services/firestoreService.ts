@@ -834,26 +834,38 @@ export async function updateArchiveRecord(
   patch: Partial<ArchiveRecord>,
   auditSummary?: string
 ) {
-  const merged: Record<string, unknown> = {
-    ...existing,
-    ...patch,
-    id: existing.id,
-    archiveUid: existing.archiveUid,
-    createdByUid: existing.createdByUid,
-    createdAt: existing.createdAt,
+  const {
+    id: _omitId,
+    archiveUid: _omitArchiveUid,
+    createdByUid: _omitCreatedByUid,
+    createdByName: _omitCreatedByName,
+    createdAt: _omitCreatedAt,
+    ...safePatch
+  } = patch;
+
+  const updateFields: Record<string, unknown> = {
+    ...safePatch,
     updatedByUid: user.uid,
     updatedByName: clampStr(user.displayName, 120),
     updatedAt: serverTimestamp(),
   };
 
-  if (patch.confidentiality) {
-    merged.isRestrictedConfidential =
+  if (patch.confidentiality !== undefined) {
+    updateFields.isRestrictedConfidential =
       patch.confidentiality === 'rahasia' || patch.confidentiality === 'sangat_rahasia';
   }
-  merged.searchKeywords = buildSearchKeywords(merged as Partial<ArchiveRecord>);
+
+  const mergedForDisplay: Record<string, unknown> = {
+    ...existing,
+    ...safePatch,
+  };
+  if (patch.confidentiality !== undefined) {
+    mergedForDisplay.isRestrictedConfidential = updateFields.isRestrictedConfidential;
+  }
+  updateFields.searchKeywords = buildSearchKeywords(mergedForDisplay as Partial<ArchiveRecord>);
 
   try {
-    await updateDoc(doc(db, 'archives', existing.id), cleanPayload(merged));
+    await updateDoc(doc(db, 'archives', existing.id), cleanPayload(updateFields));
     await logAudit({
       actor: user,
       action: 'UBAH_ARSIP',
@@ -861,7 +873,7 @@ export async function updateArchiveRecord(
       entityId: existing.id,
       summary: auditSummary || `Memperbarui arsip ${existing.letterNumber}`,
       beforeSummary: `${existing.subject} (${existing.lifecycleStatus})`,
-      afterSummary: `${String(merged.subject)} (${String(merged.lifecycleStatus)})`,
+      afterSummary: `${String(mergedForDisplay.subject)} (${String(mergedForDisplay.lifecycleStatus)})`,
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `archives/${existing.id}`);
