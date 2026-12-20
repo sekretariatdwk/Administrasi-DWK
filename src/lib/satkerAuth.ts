@@ -1,9 +1,12 @@
 import { deleteApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
+  EmailAuthProvider,
   createUserWithEmailAndPassword,
   getAuth,
+  reauthenticateWithCredential,
   signInWithEmailAndPassword,
   signOut,
+  updatePassword,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -108,3 +111,44 @@ export async function createSatkerAuthAccount(
     }
   }
 }
+
+/**
+ * Allows the currently signed-in Satker account to change its own password
+ * directly via Firebase Client Auth (works natively on Vercel static deploys).
+ */
+export async function changeCurrentSatkerPassword(
+  primaryAuth: ReturnType<typeof getAuth>,
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const currentUser = primaryAuth.currentUser;
+  if (!currentUser || !currentUser.email || !isSatkerInternalEmail(currentUser.email)) {
+    throw new Error('Perubahan kata sandi ini hanya tersedia untuk akun login Satuan Kerja.');
+  }
+  if (!currentPassword) {
+    throw new Error('Masukkan kata sandi saat ini terlebih dahulu.');
+  }
+  if (!newPassword || newPassword.length < 6) {
+    throw new Error('Kata sandi baru minimal 6 karakter.');
+  }
+  if (newPassword === currentPassword) {
+    throw new Error('Kata sandi baru harus berbeda dari kata sandi saat ini.');
+  }
+
+  try {
+    const credential = EmailAuthProvider.credential(currentUser.email, currentPassword);
+    await reauthenticateWithCredential(currentUser, credential);
+    await updatePassword(currentUser, newPassword);
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+    if (code.includes('invalid-credential') || code.includes('wrong-password')) {
+      throw new Error('Kata sandi saat ini tidak sesuai.');
+    }
+    if (code.includes('requires-recent-login')) {
+      throw new Error('Demi keamanan, silakan keluar lalu masuk kembali sebelum mengganti kata sandi.');
+    }
+    throw new Error(formatSatkerAuthError(err));
+  }
+}
+

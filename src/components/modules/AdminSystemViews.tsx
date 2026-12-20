@@ -1,10 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import {
   CheckCircle2,
   DatabaseBackup,
   Download,
   History,
+  KeyRound,
   RefreshCw,
   Save,
   Shield,
@@ -12,11 +13,13 @@ import {
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import {
   createSatkerAuthAccount,
   formatSatkerAuthError,
   isSatkerInternalEmail,
+  satkerCodeToInternalEmail,
 } from '../../lib/satkerAuth';
 import { db } from '../../lib/firebase';
 import {
@@ -38,7 +41,11 @@ import {
   type UserStatus,
 } from '../../types/simarsip';
 import { formatBytes, formatWaktuIndonesia, generateDocId } from '../../lib/utils';
-import { exportBackupZip, restoreBackupZip } from '../../lib/apiClient';
+import {
+  exportBackupZip,
+  resetSatkerPasswordByAdmin,
+  restoreBackupZip,
+} from '../../lib/apiClient';
 import {
   logAudit,
   saveArchiveDocumentMetadata,
@@ -46,7 +53,7 @@ import {
   syncOfficialPpdwkMasterData,
   updateSystemSettings,
 } from '../../services/firestoreService';
-import { PPDWK_OFFICIAL_IDENTITY } from '../../data/ppdwkRegulation';
+import { PPDWK_OFFICIAL_IDENTITY, PPDWK_SATKER_LIST } from '../../data/ppdwkRegulation';
 import { useToast } from '../ToastContext';
 import { ConfirmDialog } from '../ConfirmDialog';
 
@@ -121,19 +128,47 @@ export function AdminSystemViews({
   const [syncingRegulation, setSyncingRegulation] = useState(false);
 
   // Create Satker Login Account form state
-  const [newSatkerUnitId, setNewSatkerUnitId] = useState('');
+  const [newSatkerUnitId, setNewSatkerUnitId] = useState(PPDWK_SATKER_LIST[0]?.id || '');
   const [newSatkerName, setNewSatkerName] = useState('');
   const [newSatkerPhone, setNewSatkerPhone] = useState('');
   const [newSatkerRole, setNewSatkerRole] = useState<UserRole>('operator');
   const [newSatkerPassword, setNewSatkerPassword] = useState('');
   const [creatingSatker, setCreatingSatker] = useState(false);
+  const satkerFormRef = useRef<HTMLFormElement | null>(null);
+  const satkerPwdInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Admin Reset Password modal state
+  const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resettingPassword, setResettingPassword] = useState(false);
+
+  // Merge all 26 official PPDWK Satker with any saved Firestore unit details (headName, whatsapp, etc.)
+  const officialSatkerOptions = useMemo(() => {
+    return PPDWK_SATKER_LIST.map((satker) => {
+      const matched = units.find(
+        (u) => u.id === satker.id || u.code.trim().toUpperCase() === satker.code.toUpperCase()
+      );
+      return {
+        id: satker.id,
+        code: satker.code,
+        name: satker.name,
+        level: satker.level,
+        category: satker.category,
+        headName: matched?.headName || '',
+        whatsapp: matched?.whatsapp || '',
+        isSyncedInDb: Boolean(matched),
+      };
+    });
+  }, [units]);
 
   useEffect(() => {
-    if (!newSatkerUnitId && units.length > 0) {
-      const first = units.find((u) => u.isActive);
-      if (first) setNewSatkerUnitId(first.id);
+    const valid = officialSatkerOptions.some((s) => s.id === newSatkerUnitId);
+    if (!valid && officialSatkerOptions.length > 0) {
+      setNewSatkerUnitId(officialSatkerOptions[0].id);
     }
-  }, [newSatkerUnitId, units]);
+  }, [newSatkerUnitId, officialSatkerOptions]);
 
   useEffect(() => {
     if (!settings) return;
@@ -175,7 +210,9 @@ export function AdminSystemViews({
     }
   ) => {
     try {
-      const unitObj = units.find((u) => u.id === (patch.unitId ?? target.unitId));
+      const targetUnitId = patch.unitId ?? target.unitId;
+      const officialObj = officialSatkerOptions.find((u) => u.id === targetUnitId);
+      const unitObj = officialObj || units.find((u) => u.id === targetUnitId);
       const nextRole = patch.role ?? target.role;
       const nextStatus = patch.status ?? target.status;
       const nextUnitId = patch.unitId !== undefined ? patch.unitId : target.unitId || '';
@@ -371,7 +408,7 @@ export function AdminSystemViews({
 
   const handleCreateSatkerAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    const targetUnit = units.find((u) => u.id === newSatkerUnitId);
+    const targetUnit = officialSatkerOptions.find((u) => u.id === newSatkerUnitId);
     if (!targetUnit) {
       showToast('Pilih Satuan Kerja terlebih dahulu.', 'error');
       return;
@@ -382,6 +419,23 @@ export function AdminSystemViews({
     }
     setCreatingSatker(true);
     try {
+      // Ensure official Satker document exists in Firestore organizational_units
+      if (!targetUnit.isSyncedInDb) {
+        const unitPayload: Record<string, unknown> = {
+          id: targetUnit.id,
+          orgId: 'org_utama',
+          code: targetUnit.code,
+          name: targetUnit.name,
+          level: targetUnit.level,
+          isActive: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (newSatkerName.trim()) unitPayload.headName = newSatkerName.trim().slice(0, 120);
+        if (newSatkerPhone.trim()) unitPayload.whatsapp = newSatkerPhone.trim().slice(0, 40);
+        await setDoc(doc(db, 'organizational_units', targetUnit.id), unitPayload);
+      }
+
       const { uid, email } = await createSatkerAuthAccount(targetUnit.code, newSatkerPassword);
       const displayName =
         newSatkerName.trim() || targetUnit.headName || `Admin ${targetUnit.name}`;
@@ -437,23 +491,131 @@ export function AdminSystemViews({
     }
   };
 
+  const handleSyncOfficialSatkers = async () => {
+    setSyncingRegulation(true);
+    try {
+      const res = await syncOfficialPpdwkMasterData(user);
+      await onRefresh();
+      showToast(
+        `Berhasil menyinkronkan ${res.satkerCount} satker resmi, ${res.letterTypeCount} jenis surat, dan ${res.classificationCount} klasifikasi.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menyinkronkan data master.', 'error');
+    } finally {
+      setSyncingRegulation(false);
+    }
+  };
+
+  const handleOpenResetModal = (target: UserAccount) => {
+    setResetTarget(target);
+    setResetNewPassword('');
+    setResetConfirmPassword('');
+    setResetError(null);
+  };
+
+  const handleSubmitAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setResetError(null);
+    if (resetNewPassword.length < 6) {
+      setResetError('Kata sandi baru minimal 6 karakter.');
+      return;
+    }
+    if (resetNewPassword !== resetConfirmPassword) {
+      setResetError('Konfirmasi kata sandi baru tidak cocok.');
+      return;
+    }
+    setResettingPassword(true);
+    try {
+      await resetSatkerPasswordByAdmin(resetTarget.uid, resetNewPassword);
+      await logAudit({
+        actor: user,
+        action: 'RESET_SANDI_SATKER',
+        entityType: 'users',
+        entityId: resetTarget.uid,
+        summary: `Mereset kata sandi akun Satker ${resetTarget.displayName}`,
+      });
+      setResetTarget(null);
+      showToast(`Kata sandi ${resetTarget.displayName} berhasil direset.`, 'success');
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : 'Gagal mereset kata sandi.');
+    } finally {
+      setResettingPassword(false);
+    }
+  };
+
+  const handlePickSatkerToCreate = (satkerId: string) => {
+    const found = officialSatkerOptions.find((un) => un.id === satkerId);
+    setNewSatkerUnitId(satkerId);
+    if (found) {
+      setNewSatkerName(found.headName || '');
+      setNewSatkerPhone(found.whatsapp || '');
+    }
+    satkerFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => satkerPwdInputRef.current?.focus(), 250);
+  };
+
   if (mode === 'manajemen-pengguna') {
-    const activeUnits = units.filter((un) => un.isActive);
+    const legacyActiveCount = units.filter(
+      (u) =>
+        u.isActive &&
+        !PPDWK_SATKER_LIST.some(
+          (s) => s.id === u.id || s.code.toUpperCase() === u.code.trim().toUpperCase()
+        )
+    ).length;
+
+    const satkerStatuses = officialSatkerOptions.map((satker) => {
+      const expectedEmail = satkerCodeToInternalEmail(satker.code).toLowerCase();
+      const matchedAccount = usersList.find(
+        (u) =>
+          (u.email || '').trim().toLowerCase() === expectedEmail ||
+          u.unitId === satker.id ||
+          (u.unitName || '').trim().toLowerCase() === satker.name.trim().toLowerCase()
+      );
+      return { satker, account: matchedAccount || null };
+    });
+
+    const activeAccountCount = satkerStatuses.filter((s) => s.account?.status === 'active').length;
+
     return (
-      <div className="space-y-4">
-        <div>
-          <h2 className="text-lg font-bold flex items-center gap-2">
-            <Users className="w-5 h-5 text-emerald-700" />
-            Manajemen Pengguna & Akun Satuan Kerja
-          </h2>
-          <p className="text-xs text-slate-500">
-            Buat akun login berbasis Satker (tanpa email) agar setiap lembaga cukup memilih Satker
-            dan memasukkan kata sandi.
-          </p>
+      <div className="space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold flex items-center gap-2">
+              <Users className="w-5 h-5 text-emerald-700" />
+              Manajemen Pengguna & Akun Satuan Kerja
+            </h2>
+            <p className="text-xs text-slate-500">
+              Seluruh <strong>26 Satuan Kerja resmi PP DWK</strong> tersedia di sini. Satker dapat
+              mengubah kata sandi sendiri melalui tombol <strong>Ubah Sandi</strong> (ikon kunci)
+              di pojok kiri bawah, atau direset oleh Super Admin.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={syncingRegulation}
+            onClick={handleSyncOfficialSatkers}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 rounded-lg cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingRegulation ? 'animate-spin' : ''}`} />
+            {syncingRegulation ? 'Menyinkronkan...' : 'Sinkronkan 26 Satker Resmi'}
+          </button>
         </div>
+
+        {legacyActiveCount > 0 && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200">
+            <span>
+              Ditemukan <strong>{legacyActiveCount}</strong> unit lama (non-resmi) yang masih aktif
+              di database. Klik <strong>Sinkronkan 26 Satker Resmi</strong> untuk menonaktifkan
+              unit lama tersebut.
+            </span>
+          </div>
+        )}
 
         {/* Create Satker Account Card */}
         <form
+          ref={satkerFormRef}
           onSubmit={handleCreateSatkerAccount}
           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 text-xs"
         >
@@ -472,14 +634,14 @@ export function AdminSystemViews({
 
           <div className="grid md:grid-cols-5 gap-3">
             <div className="md:col-span-2">
-              <label className="block font-medium mb-1">Satuan Kerja *</label>
+              <label className="block font-medium mb-1">Satuan Kerja (26 Resmi) *</label>
               <select
                 required
                 value={newSatkerUnitId}
                 onChange={(e) => {
                   const nextId = e.target.value;
                   setNewSatkerUnitId(nextId);
-                  const found = activeUnits.find((un) => un.id === nextId);
+                  const found = officialSatkerOptions.find((un) => un.id === nextId);
                   if (found) {
                     setNewSatkerName(found.headName || '');
                     setNewSatkerPhone(found.whatsapp || '');
@@ -487,7 +649,7 @@ export function AdminSystemViews({
                 }}
                 className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
               >
-                {activeUnits.map((un) => (
+                {officialSatkerOptions.map((un) => (
                   <option key={un.id} value={un.id}>
                     {un.code} — {un.name}
                   </option>
@@ -536,6 +698,7 @@ export function AdminSystemViews({
             <div className="w-full sm:w-64">
               <label className="block font-medium mb-1">Kata Sandi Login Satker *</label>
               <input
+                ref={satkerPwdInputRef}
                 type="password"
                 required
                 minLength={6}
@@ -547,7 +710,7 @@ export function AdminSystemViews({
             </div>
             <button
               type="submit"
-              disabled={creatingSatker || activeUnits.length === 0}
+              disabled={creatingSatker}
               className="inline-flex items-center gap-2 px-4 py-2 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
             >
               <UserPlus className="w-3.5 h-3.5" />
@@ -556,7 +719,14 @@ export function AdminSystemViews({
           </div>
         </form>
 
+        {/* Registered Accounts Table */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">Daftar Akun Pengguna Terdaftar ({usersList.length})</h3>
+            <span className="text-[11px] text-slate-500">
+              {activeAccountCount} / {PPDWK_SATKER_LIST.length} Satker memiliki akun aktif
+            </span>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 uppercase">
@@ -570,90 +740,195 @@ export function AdminSystemViews({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {usersList.map((u) => (
-                  <tr key={u.uid}>
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-sm">{u.displayName}</p>
-                      <p className="text-slate-500">
-                        {isSatkerInternalEmail(u.email)
-                          ? `Login Satker (${u.unitName || u.jabatan || 'Resmi PP DWK'})`
-                          : u.email}
+                {usersList.map((u) => {
+                  const isSatkerAcct = isSatkerInternalEmail(u.email);
+                  return (
+                    <tr key={u.uid}>
+                      <td className="py-3 px-4">
+                        <p className="font-semibold text-sm">{u.displayName}</p>
+                        <p className="text-slate-500">
+                          {isSatkerAcct
+                            ? `Login Satker (${u.unitName || u.jabatan || 'Resmi PP DWK'})`
+                            : u.email}
+                        </p>
+                      </td>
+                      <td className="py-3 px-3">
+                        <select
+                          disabled={u.uid === user.uid}
+                          value={u.role}
+                          onChange={(e) => handleUpdateUser(u, { role: e.target.value as UserRole })}
+                          className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        >
+                          {Object.entries(ROLE_LABELS).map(([k, v]) => (
+                            <option key={k} value={k}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-3 px-3">
+                        <select
+                          value={u.unitId || ''}
+                          onChange={(e) =>
+                            handleUpdateUser(u, {
+                              unitId: e.target.value,
+                              allowedUnitIds: e.target.value ? [e.target.value] : [],
+                            })
+                          }
+                          className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg max-w-[210px]"
+                        >
+                          <option value="">-- Pilih Satker --</option>
+                          {officialSatkerOptions.map((un) => (
+                            <option key={un.id} value={un.id}>
+                              {un.code} — {un.name}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="py-3 px-3">
+                        <input
+                          type="text"
+                          defaultValue={u.phone || ''}
+                          placeholder="0812xxxxxxxx"
+                          onBlur={(e) => {
+                            const val = e.target.value.trim();
+                            if (val !== (u.phone || '')) {
+                              void handleUpdateUser(u, { phone: val });
+                            }
+                          }}
+                          className="w-36 px-2.5 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                        />
+                      </td>
+                      <td className="py-3 px-3 font-medium">
+                        {u.status === 'active' ? (
+                          <span className="text-emerald-700 dark:text-emerald-400">Aktif</span>
+                        ) : u.status === 'pending' ? (
+                          <span className="text-amber-600 dark:text-amber-400">Menunggu Persetujuan</span>
+                        ) : (
+                          <span className="text-red-600">Dinonaktifkan</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                        {isSatkerAcct && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenResetModal(u)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            title="Reset kata sandi akun Satker ini"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            Reset Sandi
+                          </button>
+                        )}
+                        {u.status !== 'active' && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateUser(u, { status: 'active' })}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Setujui
+                          </button>
+                        )}
+                        {u.status === 'active' && u.uid !== user.uid && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateUser(u, { status: 'disabled' })}
+                            className="px-3 py-1.5 text-red-600 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-50 cursor-pointer"
+                          >
+                            Nonaktifkan
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* All 26 Official Satker Status Table */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">
+                Daftar Status Akun 26 Satuan Kerja Resmi PP DWK
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Sesuai {PPDWK_OFFICIAL_IDENTITY.regulationTitle}. Klik{' '}
+                <strong>Buat Akun</strong> untuk mengaktifkan login tanpa email bagi Satker yang
+                belum punya akun.
+              </p>
+            </div>
+            <span className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+              {activeAccountCount}/{PPDWK_SATKER_LIST.length} Aktif
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 uppercase">
+                <tr>
+                  <th className="py-2.5 px-4 w-10">#</th>
+                  <th className="py-2.5 px-3">Kode</th>
+                  <th className="py-2.5 px-3">Nama Satuan Kerja</th>
+                  <th className="py-2.5 px-3">Status Akun</th>
+                  <th className="py-2.5 px-3">PIC & No. WA</th>
+                  <th className="py-2.5 px-4 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {satkerStatuses.map(({ satker, account }, idx) => (
+                  <tr key={satker.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                    <td className="py-2.5 px-4 font-mono text-slate-400">{idx + 1}</td>
+                    <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                      {satker.code}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <p className="font-medium text-slate-900 dark:text-slate-100">{satker.name}</p>
+                      <p className="text-[11px] text-slate-400">{satker.category}</p>
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap font-medium">
+                      {account ? (
+                        account.status === 'active' ? (
+                          <span className="text-emerald-700 dark:text-emerald-400">Aktif</span>
+                        ) : account.status === 'pending' ? (
+                          <span className="text-amber-600 dark:text-amber-400">Menunggu</span>
+                        ) : (
+                          <span className="text-red-600">Nonaktif</span>
+                        )
+                      ) : (
+                        <span className="text-slate-400">Belum Dibuat</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <p className="text-slate-700 dark:text-slate-300">
+                        {account?.displayName || satker.headName || '-'}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-400">
+                        {account?.phone || satker.whatsapp || '-'}
                       </p>
                     </td>
-                    <td className="py-3 px-3">
-                      <select
-                        disabled={u.uid === user.uid}
-                        value={u.role}
-                        onChange={(e) => handleUpdateUser(u, { role: e.target.value as UserRole })}
-                        className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
-                      >
-                        {Object.entries(ROLE_LABELS).map(([k, v]) => (
-                          <option key={k} value={k}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="py-3 px-3">
-                      <select
-                        value={u.unitId || ''}
-                        onChange={(e) =>
-                          handleUpdateUser(u, {
-                            unitId: e.target.value,
-                            allowedUnitIds: e.target.value ? [e.target.value] : [],
-                          })
-                        }
-                        className="px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg max-w-[200px]"
-                      >
-                        <option value="">-- Pilih Satker --</option>
-                        {units.filter((un) => un.isActive).map((un) => (
-                          <option key={un.id} value={un.id}>
-                            {un.code} — {un.name}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="py-3 px-3">
-                      <input
-                        type="text"
-                        defaultValue={u.phone || ''}
-                        placeholder="0812xxxxxxxx"
-                        onBlur={(e) => {
-                          const val = e.target.value.trim();
-                          if (val !== (u.phone || '')) {
-                            void handleUpdateUser(u, { phone: val });
-                          }
-                        }}
-                        className="w-36 px-2.5 py-1.5 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
-                      />
-                    </td>
-                    <td className="py-3 px-3 font-medium">
-                      {u.status === 'active' ? (
-                        <span className="text-emerald-700 dark:text-emerald-400">Aktif</span>
-                      ) : u.status === 'pending' ? (
-                        <span className="text-amber-600 dark:text-amber-400">Menunggu Persetujuan</span>
-                      ) : (
-                        <span className="text-red-600">Dinonaktifkan</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right space-x-2">
-                      {u.status !== 'active' && (
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      {account && isSatkerInternalEmail(account.email) ? (
                         <button
                           type="button"
-                          onClick={() => handleUpdateUser(u, { status: 'active' })}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
+                          onClick={() => handleOpenResetModal(account)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Setujui
+                          <KeyRound className="w-3.5 h-3.5" />
+                          Reset Sandi
                         </button>
-                      )}
-                      {u.status === 'active' && u.uid !== user.uid && (
+                      ) : account ? (
+                        <span className="text-[11px] text-slate-400">Akun Google</span>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => handleUpdateUser(u, { status: 'disabled' })}
-                          className="px-3 py-1.5 text-red-600 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-50 cursor-pointer"
+                          onClick={() => handlePickSatkerToCreate(satker.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
                         >
-                          Nonaktifkan
+                          <UserPlus className="w-3.5 h-3.5" />
+                          Buat Akun
                         </button>
                       )}
                     </td>
@@ -663,6 +938,86 @@ export function AdminSystemViews({
             </table>
           </div>
         </div>
+
+        {/* Reset Satker Password Modal */}
+        {resetTarget && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                  Reset Kata Sandi Satker
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setResetTarget(null)}
+                  className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="Tutup modal reset sandi"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form onSubmit={handleSubmitAdminResetPassword} className="p-5 space-y-4 text-xs">
+                <p className="text-slate-500 leading-relaxed">
+                  Atur kata sandi baru untuk <strong>{resetTarget.displayName}</strong> (
+                  {resetTarget.unitName || resetTarget.jabatan}). Lembaga juga bisa mengganti sandi
+                  sendiri melalui tombol <strong>Ubah Sandi</strong> di pojok kiri bawah jika masih
+                  ingat sandi lama.
+                </p>
+
+                {resetError && (
+                  <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 leading-relaxed">
+                    {resetError}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-medium mb-1">Kata Sandi Baru *</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Minimal 6 karakter"
+                    value={resetNewPassword}
+                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Konfirmasi Kata Sandi Baru *</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder="Ulangi kata sandi baru"
+                    value={resetConfirmPassword}
+                    onChange={(e) => setResetConfirmPassword(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setResetTarget(null)}
+                    className="px-4 py-2 font-medium text-slate-600 bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={resettingPassword}
+                    className="px-4 py-2 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {resettingPassword ? 'Memproses...' : 'Reset Kata Sandi'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

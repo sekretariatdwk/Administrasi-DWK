@@ -1002,6 +1002,61 @@ async function startServer() {
     }
   );
 
+  // Super Admin password reset for Satker accounts (requires Firebase Admin SDK credentials on server)
+  app.post(
+    '/api/admin/satker-password',
+    requireFirebaseAuth,
+    rateLimit(20, 60_000),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const callerEmail = String(req.firebaseUser?.email || '').trim().toLowerCase();
+        if (
+          req.firebaseUser?.email_verified !== true ||
+          callerEmail !== 'adarullughahwalkaromah@gmail.com'
+        ) {
+          return res.status(403).json({
+            error: 'Hanya Super Administrator utama yang berwenang mereset kata sandi akun Satker.',
+          });
+        }
+
+        const uid = String(req.body?.uid || '').trim();
+        const newPassword = String(req.body?.newPassword || '');
+        if (!uid || uid.length < 6 || uid.length > 128) {
+          return res.status(400).json({ error: 'ID pengguna (UID) tidak valid.' });
+        }
+        if (newPassword.length < 6 || newPassword.length > 128) {
+          return res.status(400).json({
+            error: 'Kata sandi baru minimal 6 karakter dan maksimal 128 karakter.',
+          });
+        }
+
+        const targetUser = await adminAuth.getUser(uid);
+        const targetEmail = String(targetUser.email || '').trim().toLowerCase();
+        if (!/^[a-z0-9._-]+@satker\.ppdwk\.internal$/.test(targetEmail)) {
+          return res.status(400).json({
+            error: 'Reset kata sandi hanya berlaku untuk akun login Satuan Kerja (non-Google).',
+          });
+        }
+
+        await adminAuth.updateUser(uid, { password: newPassword });
+        return res.json({ ok: true, uid });
+      } catch (err) {
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? String((err as { code?: unknown }).code || '')
+            : '';
+        const msg = err instanceof Error ? err.message : 'Gagal mereset kata sandi akun Satker.';
+        if (code.includes('insufficient-permission') || msg.includes('default credentials')) {
+          return res.status(503).json({
+            error:
+              'Server belum memiliki izin Firebase Admin untuk mengubah kata sandi. Gunakan Firebase Console → Authentication → Users → ikon ⋮ → Reset password.',
+          });
+        }
+        return res.status(500).json({ error: msg });
+      }
+    }
+  );
+
   // Return JSON 404 for unknown /api/* routes instead of HTML fallback
   app.all('/api/*', (_req, res) => {
     return res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });

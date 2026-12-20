@@ -223,19 +223,28 @@ export async function syncOfficialPpdwkMasterData(user: UserAccount): Promise<{
     );
 
     for (const s of PPDWK_SATKER_LIST) {
-      batch.set(
-        doc(db, 'organizational_units', s.id),
-        {
+      const unitRef = doc(db, 'organizational_units', s.id);
+      const unitSnap = await getDoc(unitRef);
+      if (unitSnap.exists()) {
+        batch.update(unitRef, {
+          code: s.code,
+          name: s.name,
+          level: s.level,
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(unitRef, {
           id: s.id,
           orgId: 'org_utama',
           code: s.code,
           name: s.name,
           level: s.level,
           isActive: true,
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+        });
+      }
     }
 
     // Nonaktifkan 5 unit placeholder lama jika masih ada agar dropdown hanya memuat 26 Satker resmi

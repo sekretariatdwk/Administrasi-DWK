@@ -440,3 +440,45 @@ export async function sendWhatsAppSubmissionNotifications(
     return buildLocalWaFallback(payload);
   }
 }
+
+export async function resetSatkerPasswordByAdmin(
+  uid: string,
+  newPassword: string
+): Promise<{ ok: true }> {
+  const token = await getBearerToken();
+  const res = await fetch('/api/admin/satker-password', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ uid, newPassword }),
+  });
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = (await res.text().catch(() => '')).trim();
+  const looksLikeHtml =
+    contentType.includes('text/html') ||
+    rawText.startsWith('<!doctype') ||
+    rawText.startsWith('<!DOCTYPE') ||
+    rawText.startsWith('<html');
+
+  if (res.status === 404 || res.status === 405 || looksLikeHtml) {
+    throw new Error(
+      'Reset sandi langsung oleh Super Admin tidak tersedia di hosting statis Vercel. Untuk mereset sandi Satker yang lupa, buka Firebase Console → Authentication → Users → klik ⋮ di akun Satker → Reset password. Atau, lembaga dapat mengubah sandi sendiri lewat tombol "Ubah Sandi" di pojok kiri bawah jika masih ingat sandi lama.'
+    );
+  }
+
+  let parsed: { ok?: boolean; error?: string } = {};
+  try {
+    parsed = JSON.parse(rawText || '{}') as { ok?: boolean; error?: string };
+  } catch {
+    throw new Error('Respons server reset kata sandi tidak valid.');
+  }
+
+  if (!res.ok) {
+    throw new Error(parsed.error || `Gagal mereset kata sandi (HTTP ${res.status}).`);
+  }
+  return { ok: true };
+}
+

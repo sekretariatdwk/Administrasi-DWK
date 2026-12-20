@@ -34,6 +34,7 @@ import {
   LogOut,
   Bell,
   MessageCircle,
+  KeyRound,
 } from 'lucide-react';
 import {
   DEFAULT_INSTITUTION_LOGO,
@@ -45,6 +46,9 @@ import {
   type UserAccount,
 } from '../types/simarsip';
 import { canCreateArchive } from '../lib/utils';
+import { auth } from '../lib/firebase';
+import { changeCurrentSatkerPassword, isSatkerInternalEmail } from '../lib/satkerAuth';
+import { useToast } from './ToastContext';
 
 interface NavGroup {
   label: string;
@@ -87,12 +91,52 @@ export function Layout({
   pendingDispositionsCount = 0,
   children,
 }: LayoutProps) {
+  const { showToast } = useToast();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [oldPwd, setOldPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [savingPwd, setSavingPwd] = useState(false);
 
+  const canChangeOwnPassword = isSatkerInternalEmail(user.email);
   const isSuperAdmin = user.role === 'super_admin';
   const isAdminOrAbove = user.role === 'super_admin' || user.role === 'admin_persuratan';
+
+  const handleOpenPwdModal = () => {
+    setOldPwd('');
+    setNewPwd('');
+    setConfirmPwd('');
+    setPwdError(null);
+    setPwdModalOpen(true);
+    setMobileOpen(false);
+  };
+
+  const handleSubmitOwnPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdError(null);
+    if (newPwd.length < 6) {
+      setPwdError('Kata sandi baru minimal 6 karakter.');
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError('Konfirmasi kata sandi baru tidak cocok.');
+      return;
+    }
+    setSavingPwd(true);
+    try {
+      await changeCurrentSatkerPassword(auth, oldPwd, newPwd);
+      setPwdModalOpen(false);
+      showToast('Kata sandi Satker berhasil diubah.', 'success');
+    } catch (err) {
+      setPwdError(err instanceof Error ? err.message : 'Gagal mengubah kata sandi.');
+    } finally {
+      setSavingPwd(false);
+    }
+  };
 
   const navGroups: NavGroup[] = isSuperAdmin
     ? [
@@ -308,26 +352,52 @@ export function Layout({
                 {ROLE_LABELS[user.role]}
               </p>
             </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              {canChangeOwnPassword && (
+                <button
+                  type="button"
+                  onClick={handleOpenPwdModal}
+                  title="Ubah Sandi"
+                  className="p-1.5 text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 rounded-md transition-colors cursor-pointer"
+                  aria-label="Ubah kata sandi"
+                >
+                  <KeyRound className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onLogout}
+                title="Keluar"
+                className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-md transition-colors cursor-pointer"
+                aria-label="Keluar akun"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-1">
+            {canChangeOwnPassword && (
+              <button
+                type="button"
+                onClick={handleOpenPwdModal}
+                title="Ubah Sandi"
+                className="w-full flex justify-center p-2 text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 rounded-md cursor-pointer"
+                aria-label="Ubah kata sandi"
+              >
+                <KeyRound className="w-4 h-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onLogout}
               title="Keluar"
-              className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-md transition-colors"
+              className="w-full flex justify-center p-2 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-md cursor-pointer"
               aria-label="Keluar akun"
             >
               <LogOut className="w-4 h-4" />
             </button>
           </div>
-        ) : (
-          <button
-            type="button"
-            onClick={onLogout}
-            title="Keluar"
-            className="w-full flex justify-center p-2 text-slate-400 hover:text-red-600 dark:hover:text-red-400 rounded-md"
-            aria-label="Keluar akun"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
         )}
       </div>
     </div>
@@ -438,6 +508,96 @@ export function Layout({
 
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
+
+      {pwdModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 no-print">
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Ubah Kata Sandi Satker
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPwdModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Tutup modal ubah sandi"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitOwnPassword} className="p-5 space-y-4 text-xs">
+              <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+                Ubah kata sandi untuk akun <strong>{user.unitName || user.displayName}</strong>.
+                Jika Anda lupa kata sandi lama, hubungi Super Administrator.
+              </p>
+
+              {pwdError && (
+                <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300">
+                  {pwdError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-medium mb-1">Kata Sandi Saat Ini *</label>
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={oldPwd}
+                  onChange={(e) => setOldPwd(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Kata Sandi Baru *</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  placeholder="Minimal 6 karakter"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Konfirmasi Kata Sandi Baru *</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  placeholder="Ulangi kata sandi baru"
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPwdModalOpen(false)}
+                  className="px-4 py-2 font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPwd}
+                  className="px-4 py-2 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {savingPwd ? 'Menyimpan...' : 'Simpan Sandi Baru'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
