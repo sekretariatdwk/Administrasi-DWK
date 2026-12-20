@@ -152,3 +152,52 @@ export async function changeCurrentSatkerPassword(
   }
 }
 
+/**
+ * Allows Super Admin to update a Satker account's password directly from Manajemen Pengguna
+ * on Vercel or AI Studio Starter Tier (without requiring FIREBASE_SERVICE_ACCOUNT_KEY)
+ * by signing into a temporary secondary FirebaseApp with the Satker's current password.
+ */
+export async function updateSatkerPasswordWithOldPassword(
+  satkerCode: string,
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const internalEmail = satkerCodeToInternalEmail(satkerCode);
+  if (!currentPassword) {
+    throw new Error('Masukkan kata sandi lama Satker terlebih dahulu.');
+  }
+  if (!newPassword || newPassword.length < 6) {
+    throw new Error('Kata sandi baru minimal 6 karakter.');
+  }
+  if (newPassword === currentPassword) {
+    throw new Error('Kata sandi baru harus berbeda dari kata sandi lama.');
+  }
+
+  const secondaryName = 'satker-password-updater';
+  let secondaryApp: FirebaseApp | undefined = getApps().find((a) => a.name === secondaryName);
+  const createdHere = !secondaryApp;
+  if (!secondaryApp) {
+    secondaryApp = initializeApp(firebaseConfig, secondaryName);
+  }
+
+  const secondaryAuth = getAuth(secondaryApp);
+  try {
+    const cred = await signInWithEmailAndPassword(secondaryAuth, internalEmail, currentPassword);
+    await updatePassword(cred.user, newPassword);
+    await signOut(secondaryAuth).catch(() => {});
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+    if (code.includes('invalid-credential') || code.includes('wrong-password')) {
+      throw new Error('Kata sandi lama Satker tidak sesuai. Jika lupa sandi lama, gunakan tab "Reset Lupa Sandi".');
+    }
+    throw new Error(formatSatkerAuthError(err));
+  } finally {
+    await signOut(secondaryAuth).catch(() => {});
+    if (createdHere && secondaryApp) {
+      await deleteApp(secondaryApp).catch(() => {});
+    }
+  }
+}
+
+

@@ -180,52 +180,102 @@ export async function syncOfficialPpdwkMasterData(user: UserAccount): Promise<{
     throw new Error('Hanya Super Administrator yang dapat menyinkronkan data master resmi.');
   }
 
+  let currentStepPath = 'system_settings/main';
   try {
+    // 1. Read current docs once so we strictly satisfy create (needs createdAt) vs update (preserves createdAt)
+    const [settingsSnap, orgSnap, existingUnitsSnap, existingLtSnap, existingClsSnap] =
+      await Promise.all([
+        getDoc(doc(db, 'system_settings', 'main')),
+        getDoc(doc(db, 'organizations', 'org_utama')),
+        getDocs(collection(db, 'organizational_units')),
+        getDocs(collection(db, 'letter_types')),
+        getDocs(collection(db, 'classification_codes')),
+      ]);
+
+    const existingUnitMap = new Map<string, Record<string, unknown>>();
+    existingUnitsSnap.forEach((d) => existingUnitMap.set(d.id, d.data()));
+    const existingLtIds = new Set<string>(existingLtSnap.docs.map((d) => d.id));
+    const existingClsIds = new Set<string>(existingClsSnap.docs.map((d) => d.id));
+
     const batch = writeBatch(db);
 
-    batch.set(
-      doc(db, 'system_settings', 'main'),
-      {
-        id: 'main',
-        institutionName: PPDWK_OFFICIAL_IDENTITY.institutionName,
-        institutionShortName: PPDWK_OFFICIAL_IDENTITY.institutionShortName,
-        institutionAddress: PPDWK_OFFICIAL_IDENTITY.address,
-        institutionPhone: PPDWK_OFFICIAL_IDENTITY.phone,
-        institutionEmail: user.email,
+    // System settings
+    currentStepPath = 'system_settings/main';
+    if (settingsSnap.exists()) {
+      batch.update(doc(db, 'system_settings', 'main'), {
+        institutionName: clampStr(PPDWK_OFFICIAL_IDENTITY.institutionName, 180),
+        institutionShortName: clampStr(PPDWK_OFFICIAL_IDENTITY.institutionShortName, 40),
+        institutionAddress: clampStr(PPDWK_OFFICIAL_IDENTITY.address, 300),
+        institutionPhone: clampStr(PPDWK_OFFICIAL_IDENTITY.phone, 60),
+        institutionEmail: clampStr(user.email, 160),
         logoUrl: '/assets/aistudio/logo_890120b2.png',
-        kopHeaderLine1: PPDWK_OFFICIAL_IDENTITY.kopIndonesian,
-        kopHeaderLine2: PPDWK_OFFICIAL_IDENTITY.kopRegion,
-        kopHeaderLine3: PPDWK_OFFICIAL_IDENTITY.kopAddressLine,
-        defaultSignatoryName: PPDWK_OFFICIAL_IDENTITY.kepalaPesantren,
-        defaultSignatoryTitle: PPDWK_OFFICIAL_IDENTITY.kepalaPesantrenTitle,
-        defaultNumberingPattern: PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern,
+        kopHeaderLine1: clampStr(PPDWK_OFFICIAL_IDENTITY.kopIndonesian, 180),
+        kopHeaderLine2: clampStr(PPDWK_OFFICIAL_IDENTITY.kopRegion, 180),
+        kopHeaderLine3: clampStr(PPDWK_OFFICIAL_IDENTITY.kopAddressLine, 240),
+        defaultSignatoryName: clampStr(PPDWK_OFFICIAL_IDENTITY.kepalaPesantren, 120),
+        defaultSignatoryTitle: clampStr(PPDWK_OFFICIAL_IDENTITY.kepalaPesantrenTitle, 120),
+        defaultNumberingPattern: clampStr(PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern, 160),
         updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    } else {
+      batch.set(doc(db, 'system_settings', 'main'), {
+        id: 'main',
+        institutionName: clampStr(PPDWK_OFFICIAL_IDENTITY.institutionName, 180),
+        institutionShortName: clampStr(PPDWK_OFFICIAL_IDENTITY.institutionShortName, 40),
+        institutionAddress: clampStr(PPDWK_OFFICIAL_IDENTITY.address, 300),
+        institutionPhone: clampStr(PPDWK_OFFICIAL_IDENTITY.phone, 60),
+        institutionEmail: clampStr(user.email, 160),
+        logoUrl: '/assets/aistudio/logo_890120b2.png',
+        kopHeaderLine1: clampStr(PPDWK_OFFICIAL_IDENTITY.kopIndonesian, 180),
+        kopHeaderLine2: clampStr(PPDWK_OFFICIAL_IDENTITY.kopRegion, 180),
+        kopHeaderLine3: clampStr(PPDWK_OFFICIAL_IDENTITY.kopAddressLine, 240),
+        defaultSignatoryName: clampStr(PPDWK_OFFICIAL_IDENTITY.kepalaPesantren, 120),
+        defaultSignatoryTitle: clampStr(PPDWK_OFFICIAL_IDENTITY.kepalaPesantrenTitle, 120),
+        defaultNumberingPattern: clampStr(PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern, 160),
+        aiEnabled: true,
+        aiAllowConfidential: false,
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
 
-    batch.set(
-      doc(db, 'organizations', 'org_utama'),
-      {
-        id: 'org_utama',
+    // Main organization
+    currentStepPath = 'organizations/org_utama';
+    if (orgSnap.exists()) {
+      batch.update(doc(db, 'organizations', 'org_utama'), {
         code: 'PP.DWK',
-        name: PPDWK_OFFICIAL_IDENTITY.institutionName,
+        name: clampStr(PPDWK_OFFICIAL_IDENTITY.institutionName, 180),
         type: 'pondok_pesantren',
-        address: PPDWK_OFFICIAL_IDENTITY.address,
-        phone: PPDWK_OFFICIAL_IDENTITY.phone,
-        email: user.email,
-        headName: PPDWK_OFFICIAL_IDENTITY.kepalaPesantren,
+        address: clampStr(PPDWK_OFFICIAL_IDENTITY.address, 300),
+        phone: clampStr(PPDWK_OFFICIAL_IDENTITY.phone, 50),
+        email: clampStr(user.email, 160),
+        headName: clampStr(PPDWK_OFFICIAL_IDENTITY.kepalaPesantren, 120),
         isActive: true,
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    } else {
+      batch.set(doc(db, 'organizations', 'org_utama'), {
+        id: 'org_utama',
+        code: 'PP.DWK',
+        name: clampStr(PPDWK_OFFICIAL_IDENTITY.institutionName, 180),
+        type: 'pondok_pesantren',
+        address: clampStr(PPDWK_OFFICIAL_IDENTITY.address, 300),
+        phone: clampStr(PPDWK_OFFICIAL_IDENTITY.phone, 50),
+        email: clampStr(user.email, 160),
+        headName: clampStr(PPDWK_OFFICIAL_IDENTITY.kepalaPesantren, 120),
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
 
+    // 26 Official Satker
+    currentStepPath = 'organizational_units';
+    const officialSatkerIds = new Set<string>(PPDWK_SATKER_LIST.map((s) => s.id));
     for (const s of PPDWK_SATKER_LIST) {
       const unitRef = doc(db, 'organizational_units', s.id);
-      const unitSnap = await getDoc(unitRef);
-      if (unitSnap.exists()) {
+      if (existingUnitMap.has(s.id)) {
         batch.update(unitRef, {
           code: s.code,
           name: s.name,
@@ -247,62 +297,72 @@ export async function syncOfficialPpdwkMasterData(user: UserAccount): Promise<{
       }
     }
 
-    // Nonaktifkan 5 unit placeholder lama jika masih ada agar dropdown hanya memuat 26 Satker resmi
-    const legacyUnitIds = [
-      'unit_sekretariat',
-      'unit_kepesantrenan',
-      'unit_madrasah',
-      'unit_keuangan',
-      'unit_humas',
-    ];
-    for (const legacyId of legacyUnitIds) {
-      const legacyRef = doc(db, 'organizational_units', legacyId);
-      const legacySnap = await getDoc(legacyRef);
-      if (legacySnap.exists()) {
-        batch.update(legacyRef, {
-          isActive: false,
+    // Official Letter Types
+    currentStepPath = 'letter_types';
+    for (const lt of PPDWK_LETTER_TYPES) {
+      const desc = clampStr(
+        `${lt.group === 'statuter' ? '[Statuter]' : '[Non-Statuter]'} Kode Perihal ${lt.perihalCode} — ${lt.description}`,
+        300
+      );
+      const ltRef = doc(db, 'letter_types', lt.id);
+      if (existingLtIds.has(lt.id)) {
+        batch.update(ltRef, {
+          code: lt.code,
+          name: clampStr(lt.name, 120),
+          description: desc,
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(ltRef, {
+          id: lt.id,
+          code: lt.code,
+          name: clampStr(lt.name, 120),
+          description: desc,
+          isActive: true,
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
     }
 
-    for (const lt of PPDWK_LETTER_TYPES) {
-      batch.set(
-        doc(db, 'letter_types', lt.id),
-        {
-          id: lt.id,
-          code: lt.code,
-          name: lt.name,
-          description: `${lt.group === 'statuter' ? '[Statuter]' : '[Non-Statuter]'} Kode Perihal ${lt.perihalCode} — ${lt.description}`,
-          isActive: true,
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
-    }
-
+    // Official Classification Codes
+    currentStepPath = 'classification_codes';
     for (const cls of PPDWK_CLASSIFICATIONS) {
-      batch.set(
-        doc(db, 'classification_codes', cls.id),
-        {
-          id: cls.id,
+      const clsRef = doc(db, 'classification_codes', cls.id);
+      if (existingClsIds.has(cls.id)) {
+        batch.update(clsRef, {
           code: cls.code,
-          name: cls.name,
-          description: cls.description,
+          name: clampStr(cls.name, 160),
+          description: clampStr(cls.description, 400),
           activeYears: cls.activeYears,
           inactiveYears: cls.inactiveYears,
           finalAction: cls.finalAction,
           isActive: true,
           updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+        });
+      } else {
+        batch.set(clsRef, {
+          id: cls.id,
+          code: cls.code,
+          name: clampStr(cls.name, 160),
+          description: clampStr(cls.description, 400),
+          activeYears: cls.activeYears,
+          inactiveYears: cls.inactiveYears,
+          finalAction: cls.finalAction,
+          isActive: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
 
+    // Official Numbering Format (no createdAt required by rules)
+    currentStepPath = 'numbering_formats/fmt_standar';
     batch.set(doc(db, 'numbering_formats', 'fmt_standar'), {
       id: 'fmt_standar',
       name: 'Format Resmi PP DWK (Peraturan No. 02 Th. 2025)',
-      pattern: PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern,
+      pattern: clampStr(PPDWK_OFFICIAL_IDENTITY.officialNumberingPattern, 160),
       orgCode: 'PP.DWK',
       resetPolicy: 'per_tahun',
       padDigits: 3,
@@ -311,8 +371,25 @@ export async function syncOfficialPpdwkMasterData(user: UserAccount): Promise<{
       updatedAt: serverTimestamp(),
     });
 
+    currentStepPath = 'sync_master_batch (commit)';
     await batch.commit();
 
+    // Nonaktifkan seluruh unit lama/duplikat non-resmi (seperti SKR, HMS, KPS, KEU, MAD, SEK)
+    // Dijalankan terpisah agar dokumen lama yang formatnya korup tidak menggagalkan sinkronisasi 26 Satker resmi.
+    for (const [existingId, existingData] of existingUnitMap.entries()) {
+      if (officialSatkerIds.has(existingId)) continue;
+      if (existingData.isActive === false) continue;
+      try {
+        await updateDoc(doc(db, 'organizational_units', existingId), {
+          isActive: false,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Lewati jika dokumen lama memiliki field tidak valid di luar skema resmi
+      }
+    }
+
+    currentStepPath = 'audit_logs';
     await logAudit({
       actor: user,
       action: 'SINKRON_REGULASI_2025',
@@ -327,7 +404,7 @@ export async function syncOfficialPpdwkMasterData(user: UserAccount): Promise<{
       classificationCount: PPDWK_CLASSIFICATIONS.length,
     };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'system_settings/main');
+    handleFirestoreError(err, OperationType.WRITE, currentStepPath);
   }
 }
 

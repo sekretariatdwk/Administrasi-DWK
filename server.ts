@@ -7,22 +7,57 @@ import { fileURLToPath } from 'url';
 import multer from 'multer';
 import JSZip from 'jszip';
 import { createServer as createViteServer } from 'vite';
-import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { initializeApp, getApps, getApp, cert, type ServiceAccount } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load Firebase projectId from firebase-applet-config.json (token verification only, no IAM needed)
+// Load Firebase projectId from firebase-applet-config.json (token verification works with projectId only;
+// adminAuth.updateUser requires FIREBASE_SERVICE_ACCOUNT_KEY or ADC with Firebase Auth Admin role).
 const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
 const firebaseConfig = fs.existsSync(firebaseConfigPath)
   ? JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'))
   : {};
 
+function parseServiceAccountFromEnv(): ServiceAccount | null {
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim() || '';
+  if (!raw) return null;
+  try {
+    const jsonText = raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf-8');
+    const parsed = JSON.parse(jsonText) as ServiceAccount & {
+      private_key?: string;
+      privateKey?: string;
+    };
+    if (typeof parsed.private_key === 'string') {
+      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+    }
+    if (typeof parsed.privateKey === 'string') {
+      parsed.privateKey = parsed.privateKey.replace(/\\n/g, '\n');
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+const serviceAccount = parseServiceAccountFromEnv();
 const adminApp = getApps().length
   ? getApp()
-  : initializeApp(firebaseConfig.projectId ? { projectId: firebaseConfig.projectId } : undefined);
+  : initializeApp(
+      serviceAccount
+        ? {
+            credential: cert(serviceAccount),
+            projectId:
+              (serviceAccount as { project_id?: string }).project_id ||
+              serviceAccount.projectId ||
+              firebaseConfig.projectId,
+          }
+        : firebaseConfig.projectId
+        ? { projectId: firebaseConfig.projectId }
+        : undefined
+    );
 const adminAuth = getAuth(adminApp);
 
 const VAULT_DIR = path.resolve(__dirname, 'storage', 'vault');
@@ -1046,10 +1081,15 @@ async function startServer() {
             ? String((err as { code?: unknown }).code || '')
             : '';
         const msg = err instanceof Error ? err.message : 'Gagal mereset kata sandi akun Satker.';
-        if (code.includes('insufficient-permission') || msg.includes('default credentials')) {
+        if (
+          code.includes('insufficient-permission') ||
+          msg.includes('default credentials') ||
+          msg.includes('Could not load the default credentials')
+        ) {
           return res.status(503).json({
+            code: 'ADMIN_SDK_NOT_CONFIGURED',
             error:
-              'Server belum memiliki izin Firebase Admin untuk mengubah kata sandi. Gunakan Firebase Console → Authentication → Users → ikon ⋮ → Reset password.',
+              'Agar Super Admin bisa mengubah sandi Satker langsung dari web ini, tambahkan secret FIREBASE_SERVICE_ACCOUNT_KEY (diambil dari Firebase Console → Project Settings → Service accounts → Generate new private key), lalu jalankan ulang server / redeploy.',
           });
         }
         return res.status(500).json({ error: msg });

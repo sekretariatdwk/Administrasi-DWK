@@ -465,7 +465,7 @@ export async function resetSatkerPasswordByAdmin(
 
   if (res.status === 404 || res.status === 405 || looksLikeHtml) {
     throw new Error(
-      'Reset sandi langsung oleh Super Admin tidak tersedia di hosting statis Vercel. Untuk mereset sandi Satker yang lupa, buka Firebase Console → Authentication → Users → klik ⋮ di akun Satker → Reset password. Atau, lembaga dapat mengubah sandi sendiri lewat tombol "Ubah Sandi" di pojok kiri bawah jika masih ingat sandi lama.'
+      'Endpoint /api/admin/satker-password belum aktif di hosting ini. Pastikan file api/admin/satker-password.ts sudah tersinkron ke GitHub, tambahkan Environment Variable FIREBASE_SERVICE_ACCOUNT_KEY di Vercel (dari Firebase Console → Project Settings → Service accounts → Generate new private key), lalu Redeploy.'
     );
   }
 

@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   DatabaseBackup,
   Download,
+  Eye,
+  EyeOff,
   History,
   KeyRound,
   RefreshCw,
@@ -20,6 +22,7 @@ import {
   formatSatkerAuthError,
   isSatkerInternalEmail,
   satkerCodeToInternalEmail,
+  updateSatkerPasswordWithOldPassword,
 } from '../../lib/satkerAuth';
 import { db } from '../../lib/firebase';
 import {
@@ -133,14 +136,18 @@ export function AdminSystemViews({
   const [newSatkerPhone, setNewSatkerPhone] = useState('');
   const [newSatkerRole, setNewSatkerRole] = useState<UserRole>('operator');
   const [newSatkerPassword, setNewSatkerPassword] = useState('');
+  const [showNewSatkerPassword, setShowNewSatkerPassword] = useState(false);
   const [creatingSatker, setCreatingSatker] = useState(false);
   const satkerFormRef = useRef<HTMLFormElement | null>(null);
   const satkerPwdInputRef = useRef<HTMLInputElement | null>(null);
 
   // Admin Reset Password modal state
   const [resetTarget, setResetTarget] = useState<UserAccount | null>(null);
+  const [resetMode, setResetMode] = useState<'with_old' | 'forgot'>('with_old');
+  const [resetOldPassword, setResetOldPassword] = useState('');
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [resettingPassword, setResettingPassword] = useState(false);
 
@@ -509,8 +516,11 @@ export function AdminSystemViews({
 
   const handleOpenResetModal = (target: UserAccount) => {
     setResetTarget(target);
+    setResetMode('with_old');
+    setResetOldPassword('');
     setResetNewPassword('');
     setResetConfirmPassword('');
+    setShowResetPassword(false);
     setResetError(null);
   };
 
@@ -518,6 +528,10 @@ export function AdminSystemViews({
     e.preventDefault();
     if (!resetTarget) return;
     setResetError(null);
+    if (resetMode === 'with_old' && !resetOldPassword) {
+      setResetError('Masukkan kata sandi lama Satker terlebih dahulu.');
+      return;
+    }
     if (resetNewPassword.length < 6) {
       setResetError('Kata sandi baru minimal 6 karakter.');
       return;
@@ -528,18 +542,38 @@ export function AdminSystemViews({
     }
     setResettingPassword(true);
     try {
-      await resetSatkerPasswordByAdmin(resetTarget.uid, resetNewPassword);
-      await logAudit({
-        actor: user,
-        action: 'RESET_SANDI_SATKER',
-        entityType: 'users',
-        entityId: resetTarget.uid,
-        summary: `Mereset kata sandi akun Satker ${resetTarget.displayName}`,
-      });
-      setResetTarget(null);
-      showToast(`Kata sandi ${resetTarget.displayName} berhasil direset.`, 'success');
+      if (resetMode === 'with_old') {
+        const satkerCode =
+          officialSatkerOptions.find((s) => s.id === resetTarget.unitId)?.code ||
+          resetTarget.email.split('@')[0];
+        await updateSatkerPasswordWithOldPassword(
+          satkerCode,
+          resetOldPassword,
+          resetNewPassword
+        );
+        await logAudit({
+          actor: user,
+          action: 'UBAH_SANDI_SATKER',
+          entityType: 'users',
+          entityId: resetTarget.uid,
+          summary: `Mengubah kata sandi akun Satker ${resetTarget.displayName}`,
+        });
+        setResetTarget(null);
+        showToast(`Kata sandi ${resetTarget.displayName} berhasil diperbarui.`, 'success');
+      } else {
+        await resetSatkerPasswordByAdmin(resetTarget.uid, resetNewPassword);
+        await logAudit({
+          actor: user,
+          action: 'RESET_SANDI_SATKER',
+          entityType: 'users',
+          entityId: resetTarget.uid,
+          summary: `Mereset kata sandi akun Satker ${resetTarget.displayName}`,
+        });
+        setResetTarget(null);
+        showToast(`Kata sandi ${resetTarget.displayName} berhasil direset.`, 'success');
+      }
     } catch (err) {
-      setResetError(err instanceof Error ? err.message : 'Gagal mereset kata sandi.');
+      setResetError(err instanceof Error ? err.message : 'Gagal memperbarui kata sandi.');
     } finally {
       setResettingPassword(false);
     }
@@ -697,16 +731,26 @@ export function AdminSystemViews({
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="w-full sm:w-64">
               <label className="block font-medium mb-1">Kata Sandi Login Satker *</label>
-              <input
-                ref={satkerPwdInputRef}
-                type="password"
-                required
-                minLength={6}
-                value={newSatkerPassword}
-                onChange={(e) => setNewSatkerPassword(e.target.value)}
-                placeholder="Minimal 6 karakter"
-                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
-              />
+              <div className="relative">
+                <input
+                  ref={satkerPwdInputRef}
+                  type={showNewSatkerPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={newSatkerPassword}
+                  onChange={(e) => setNewSatkerPassword(e.target.value)}
+                  placeholder="Minimal 6 karakter"
+                  className="w-full pl-3 pr-9 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewSatkerPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  aria-label={showNewSatkerPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                >
+                  {showNewSatkerPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
             <button
               type="submit"
@@ -946,7 +990,7 @@ export function AdminSystemViews({
               <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
                 <h3 className="text-sm font-bold flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-                  Reset Kata Sandi Satker
+                  Atur / Reset Kata Sandi Satker
                 </h3>
                 <button
                   type="button"
@@ -959,11 +1003,65 @@ export function AdminSystemViews({
               </div>
               <form onSubmit={handleSubmitAdminResetPassword} className="p-5 space-y-4 text-xs">
                 <p className="text-slate-500 leading-relaxed">
-                  Atur kata sandi baru untuk <strong>{resetTarget.displayName}</strong> (
-                  {resetTarget.unitName || resetTarget.jabatan}). Lembaga juga bisa mengganti sandi
-                  sendiri melalui tombol <strong>Ubah Sandi</strong> di pojok kiri bawah jika masih
-                  ingat sandi lama.
+                  Atur kata sandi untuk <strong>{resetTarget.displayName}</strong> (
+                  {resetTarget.unitName || resetTarget.jabatan}).
                 </p>
+
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetMode('with_old');
+                      setResetError(null);
+                    }}
+                    className={`py-1.5 px-2 rounded-md font-semibold transition-colors cursor-pointer ${
+                      resetMode === 'with_old'
+                        ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Tahu Sandi Lama
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetMode('forgot');
+                      setResetError(null);
+                    }}
+                    className={`py-1.5 px-2 rounded-md font-semibold transition-colors cursor-pointer ${
+                      resetMode === 'forgot'
+                        ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Lupa Sandi Lama
+                  </button>
+                </div>
+
+                {resetMode === 'with_old' ? (
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-lg px-3 py-2 leading-relaxed">
+                    Berjalan langsung di web (termasuk Vercel & Starter Tier) tanpa perlu kunci
+                    Admin SDK, dan tidak mengeluarkan akun Super Admin Anda.
+                  </p>
+                ) : (
+                  <div className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg px-3 py-2 leading-relaxed space-y-1">
+                    <p>
+                      Pada proyek <strong>AI Studio Starter Tier</strong>, pembuatan kunci Admin SDK
+                      dibatasi oleh Google sehingga reset tanpa sandi lama dilakukan via{' '}
+                      <strong>Firebase Console → Users → ikon ⋮ → Reset password</strong> (atau
+                      Upgrade ke proyek Firebase milik sendiri lalu isi{' '}
+                      <code>FIREBASE_SERVICE_ACCOUNT_KEY</code> di Vercel).
+                    </p>
+                    <a
+                      href="https://console.firebase.google.com/project/thinking-ember-m5gvv/authentication/users"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block font-semibold underline text-amber-900 dark:text-amber-100"
+                    >
+                      Buka Firebase Authentication Users →
+                    </a>
+                  </div>
+                )}
 
                 {resetError && (
                   <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 leading-relaxed">
@@ -971,23 +1069,48 @@ export function AdminSystemViews({
                   </div>
                 )}
 
+                {resetMode === 'with_old' && (
+                  <div>
+                    <label className="block font-medium mb-1">Kata Sandi Lama Satker *</label>
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="off"
+                      placeholder="Masukkan sandi lama Satker"
+                      value={resetOldPassword}
+                      onChange={(e) => setResetOldPassword(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    />
+                  </div>
+                )}
+
                 <div>
                   <label className="block font-medium mb-1">Kata Sandi Baru *</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    placeholder="Minimal 6 karakter"
-                    value={resetNewPassword}
-                    onChange={(e) => setResetNewPassword(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      placeholder="Minimal 6 karakter"
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      className="w-full pl-3 pr-9 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label={showResetPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                    >
+                      {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block font-medium mb-1">Konfirmasi Kata Sandi Baru *</label>
                   <input
-                    type="password"
+                    type={showResetPassword ? 'text' : 'password'}
                     required
                     minLength={6}
                     autoComplete="new-password"
@@ -1011,7 +1134,7 @@ export function AdminSystemViews({
                     disabled={resettingPassword}
                     className="px-4 py-2 font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-50"
                   >
-                    {resettingPassword ? 'Memproses...' : 'Reset Kata Sandi'}
+                    {resettingPassword ? 'Menyimpan...' : 'Simpan Kata Sandi Baru'}
                   </button>
                 </div>
               </form>
